@@ -281,13 +281,107 @@ export function dateOfBirthForAge(age: number, now = new Date()): string {
  */
 export const PORTRAIT_OUTFIT = 'wearing a bikini';
 
-export const PORTRAIT_SCENES = [
-  'standing on a sunlit beach with the sea behind her',
-  'at the edge of a swimming pool in warm afternoon light',
-  'on a hotel balcony overlooking the sea',
-  'on a sunny terrace with palm trees behind her',
-  'on a wooden jetty above clear blue water',
-] as const;
+/**
+ * ── EVERY OUTFIT CARRIES ITS OWN SETTINGS ───────────────────────────────────
+ *
+ * This is the whole reason an outfit is an ID and not a sentence the browser
+ * types. Picking a garment has to pick a PLACE that suits it, and nothing in
+ * the provider's request does that for us: an unprompted photograph arrives
+ * against a blank studio void, and a shared pool of scenes would put lingerie
+ * on a beach and a bikini in a boardroom.
+ *
+ * So each outfit owns its backgrounds, and one function composes the two. The
+ * garment phrasing is deliberately plain — the provider's prompt enhancer
+ * rewrites it into a scene, and competing with it produces worse pictures
+ * than feeding it something simple.
+ */
+interface OutfitLook {
+  /** The garment, as the image request should say it. */
+  outfit: string;
+  /** Places that suit it. Picked from deterministically, never at random. */
+  scenes: readonly string[];
+}
+
+const OUTFIT_LOOKS: Record<string, OutfitLook> = {
+  bikini: {
+    outfit: 'wearing a bikini',
+    scenes: [
+      'standing on a sunlit beach with the sea behind her',
+      'at the edge of a swimming pool in warm afternoon light',
+      'on a hotel balcony overlooking the sea',
+      'on a sunny terrace with palm trees behind her',
+      'on a wooden jetty above clear blue water',
+    ],
+  },
+  lingerie: {
+    outfit: 'wearing lingerie',
+    scenes: [
+      'in a softly lit bedroom',
+      'sitting on a bed with white sheets',
+      'by a bedroom window in warm morning light',
+      'in a quiet hotel suite in the evening',
+    ],
+  },
+  nightdress: {
+    outfit: 'wearing a silk night dress',
+    scenes: [
+      'in a bedroom at night, lit by a bedside lamp',
+      'standing in a doorway at night, warm light behind her',
+      'on a balcony at dusk, city lights behind her',
+      'in a dim kitchen late at night',
+    ],
+  },
+  summerdress: {
+    outfit: 'wearing a light summer dress',
+    scenes: [
+      'in a sunlit park',
+      'on a cafe terrace in the afternoon',
+      'on a quiet street in golden evening light',
+      'in a garden full of flowers',
+    ],
+  },
+  blackdress: {
+    outfit: 'wearing an elegant little black dress',
+    scenes: [
+      'in a dimly lit cocktail bar',
+      'at a restaurant table in the evening',
+      'in a smart hotel lobby',
+      'on a city street at night, lights behind her',
+    ],
+  },
+  gym: {
+    outfit: 'wearing fitted gym clothes',
+    scenes: [
+      'in a modern gym',
+      'in a bright yoga studio',
+      'on an outdoor running track in morning light',
+      'stretching on a mat by a tall window',
+    ],
+  },
+  office: {
+    outfit: 'wearing a fitted blouse and skirt',
+    scenes: [
+      'in a bright office with glass walls',
+      'at a desk in the late evening, city lights behind her',
+      'in a modern boardroom',
+      'in an office corridor by a tall window',
+    ],
+  },
+  jeans: {
+    outfit: 'wearing jeans and a fitted top',
+    scenes: [
+      'on a city street in the afternoon',
+      'leaning against a brick wall in soft daylight',
+      'in a coffee shop by the window',
+      'on a rooftop in the early evening',
+    ],
+  },
+};
+
+/** The outfit ids this file knows how to render. Used by the route's guard. */
+export const KNOWN_OUTFITS = Object.keys(OUTFIT_LOOKS);
+
+export const PORTRAIT_SCENES = OUTFIT_LOOKS.bikini.scenes;
 
 /**
  * The same companion always gets the same setting, and two companions rarely
@@ -299,10 +393,14 @@ export const PORTRAIT_SCENES = [
  * chose, never on ethnicity alone: the setting must not become a claim about
  * where somebody of a given background belongs.
  */
-export function portraitSceneFor(seed: string): string {
+export function pickScene(scenes: readonly string[], seed: string): string {
   let hash = 0;
   for (let i = 0; i < seed.length; i += 1) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
-  return PORTRAIT_SCENES[hash % PORTRAIT_SCENES.length];
+  return scenes[hash % scenes.length];
+}
+
+export function portraitSceneFor(seed: string): string {
+  return pickScene(PORTRAIT_SCENES, seed);
 }
 
 export function toOhPayload(input: {
@@ -416,4 +514,39 @@ export function openingPhotoPrompt(input: { name: string; attributes: MyAiAttrib
   const { name, attributes: a } = input;
   const scene = portraitSceneFor(`${name}|${a.figure}|${a.hairColour}|${a.personality}`);
   return `${PORTRAIT_OUTFIT}, ${scene}, full body, her face clearly visible`;
+}
+
+/**
+ * THE PROMPT FOR A PHOTOGRAPH THE USER ASKED FOR BY OUTFIT.
+ *
+ * One tap gives a garment AND somewhere that suits it, which is the point of
+ * offering outfits rather than leaving everything to the box: "Lingerie" on
+ * its own would come back against a studio void, and the beach scenes the
+ * opening portrait used would be absurd for it.
+ *
+ * The scene is seeded on the companion AND the outfit, so the same companion
+ * asked for two different outfits gets two different places, while asking for
+ * the same outfit twice is at least consistent about where she is.
+ *
+ * "full body, her face clearly visible" is carried over from the opening
+ * portrait for the same reason it was there: the two things most worth
+ * guaranteeing are that you can see the clothes and that you can see who she
+ * is. Heads were being cropped before it.
+ */
+export function outfitPhotoPrompt(input: {
+  outfit: string;
+  companionId: string;
+  attributes: MyAiAttributes;
+}): string {
+  const look = OUTFIT_LOOKS[input.outfit];
+  if (!look) throw new Error(`my-ai: no outfit mapping for "${input.outfit}"`);
+
+  const scene = pickScene(look.scenes, `${input.companionId}|${input.outfit}`);
+  return `${look.outfit}, ${scene}, full body, her face clearly visible`;
+}
+
+/** The label-free summary of an outfit request, for the gallery to show. */
+export function outfitDescription(outfit: string): string {
+  const look = OUTFIT_LOOKS[outfit];
+  return look ? look.outfit.replace(/^wearing /, '') : outfit;
 }

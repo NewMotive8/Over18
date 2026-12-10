@@ -39,6 +39,7 @@ export function toPhotoWire(row: UserCompanionPhotoRow): MyAiPhoto {
     id: row.id,
     url: row.imagePath ? `/api/my-ai/${row.companionId}/photos/${row.id}/image` : null,
     prompt: row.prompt,
+    outfit: row.outfit,
     style: row.style,
     status: row.status,
     createdAt: row.createdAt.toISOString(),
@@ -60,6 +61,7 @@ export function referencePhoto(companion: UserCompanionRow): MyAiPhoto | null {
     id: MY_AI_REFERENCE_PHOTO_ID,
     url: `/api/my-ai/${companion.id}/image`,
     prompt: '',
+    outfit: null,
     style: 'glam',
     status: 'ready',
     createdAt: companion.createdAt.toISOString(),
@@ -117,11 +119,19 @@ export async function countGenerating(db: Db, userId: string): Promise<number> {
 export async function createPhoto(
   db: Db,
   companionId: string,
-  input: { prompt: string; style: string },
+  input: { prompt: string; style: string; outfit?: string | null },
 ): Promise<UserCompanionPhotoRow> {
   const [row] = await db
     .insert(userCompanionPhotos)
-    .values({ companionId, prompt: input.prompt.trim(), style: input.style, status: 'generating' })
+    .values({
+      companionId,
+      // What was SENT. For a tapped outfit this is the composed sentence, so
+      // a retry repeats the request rather than re-deriving it.
+      prompt: input.prompt.trim(),
+      outfit: input.outfit ?? null,
+      style: input.style,
+      status: 'generating',
+    })
     .returning();
   return row;
 }

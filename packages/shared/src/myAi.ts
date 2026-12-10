@@ -350,6 +350,21 @@ export interface MyAiCompanion {
   /** Whether her opening photograph is still being made. */
   portraitStatus: MyAiPortraitStatus;
   imageUrl: string | null;
+  /**
+   * WHETHER SHE CAN BE PHOTOGRAPHED YET.
+   *
+   * Her picture arrives before she can be given another one. The provider
+   * mints the numeric id its image endpoint needs only when the character is
+   * SAVED, which finishes a dozen-odd seconds after her portrait has been
+   * downloaded and shown — and handed a guid instead, that endpoint answers
+   * `404 Character <guid> not found`.
+   *
+   * So this exists to stop the "dress her up" prompt offering a button that
+   * is certain to fail for the first few seconds of its life. False also for
+   * a companion whose provider save failed outright: she keeps her picture
+   * and her conversation, but can never be given another photograph.
+   */
+  canAddPhotos: boolean;
   createdAt: string;
 }
 
@@ -501,6 +516,51 @@ export const MY_AI_PHOTO_IDEAS = [
   'Wet, in the shower',
 ] as const;
 
+/* ------------------------------------------------------------------ *
+ * Dressing her
+ * ------------------------------------------------------------------ */
+
+/**
+ * THE OUTFITS SHE CAN BE PUT IN, as ids.
+ *
+ * ── WHY IDS AND NOT SENTENCES ───────────────────────────────────────────────
+ *
+ * `MY_AI_PHOTO_IDEAS` above are sentences the user can edit, and they stay —
+ * but an outfit CHOICE is different: picking one has to produce a sensible
+ * BACKGROUND too, and the browser is the wrong place to decide that. So these
+ * carry an id and a label only. The server owns what each one means to the
+ * provider, exactly as the wizard's attributes do.
+ *
+ * Three things follow, and all three are the point:
+ *   1. Re-wording a scene is a one-file server change with no web deploy.
+ *   2. A crafted request cannot smuggle prose into a vendor payload — only
+ *      ids that appear here are ever translated.
+ *   3. The outfit and its setting cannot drift apart, because one function
+ *      composes both.
+ *
+ * ── DELIBERATELY ALL CLOTHED ────────────────────────────────────────────────
+ *
+ * This list is what the "dress her up" prompt offers, and dressing her is
+ * what it is for. Explicit requests are not removed from the product — they
+ * are typed into the box, where the user has said them in their own words
+ * rather than tapped a suggestion the app put in front of them.
+ */
+export const MY_AI_OUTFITS = [
+  { id: 'bikini', label: 'Bikini' },
+  { id: 'lingerie', label: 'Lingerie' },
+  { id: 'nightdress', label: 'Night dress' },
+  { id: 'summerdress', label: 'Summer dress' },
+  { id: 'blackdress', label: 'Little black dress' },
+  { id: 'gym', label: 'Gym kit' },
+  { id: 'office', label: 'Office wear' },
+  { id: 'jeans', label: 'Jeans and a top' },
+] as const satisfies readonly MyAiOption[];
+
+export type MyAiOutfit = (typeof MY_AI_OUTFITS)[number]['id'];
+
+export const isMyAiOutfit = (value: unknown): value is MyAiOutfit =>
+  typeof value === 'string' && MY_AI_OUTFITS.some((o) => o.id === value);
+
 /** One photograph of a companion, as the API reports her. */
 export interface MyAiPhoto {
   id: string;
@@ -508,6 +568,13 @@ export interface MyAiPhoto {
   url: string | null;
   /** What the user asked for. Empty for her original portrait. */
   prompt: string;
+  /**
+   * The outfit id she was asked for, when one was tapped rather than typed.
+   * Null for a photograph described in the user's own words, and for her
+   * original portrait. The gallery captions this in preference to `prompt`,
+   * which for an outfit holds the composed provider sentence.
+   */
+  outfit: string | null;
   style: string;
   status: MyAiStatus;
   createdAt: string;
@@ -528,12 +595,38 @@ export const MY_AI_REFERENCE_PHOTO_ID = 'reference';
  *
  * Shared, like `myAiDraftProblems`, so the button that is enabled and the
  * request that is accepted cannot disagree.
+ *
+ * ── AN OUTFIT OR A DESCRIPTION, NEVER BOTH ──────────────────────────────────
+ *
+ * Two ways in, on purpose. An OUTFIT is a tap: the server turns the id into
+ * both a garment and a setting that suits it, so "Lingerie" cannot come back
+ * standing on a beach. A PROMPT is anything the user says in their own words,
+ * sent as typed.
+ *
+ * Both at once is refused rather than merged. Merging would mean guessing
+ * which of two settings wins, and a request whose outcome depends on that
+ * guess is one the user cannot predict.
  */
-export function myAiPhotoProblems(input: { prompt?: unknown; style?: unknown }): string[] {
+export function myAiPhotoProblems(input: {
+  outfit?: unknown;
+  prompt?: unknown;
+  style?: unknown;
+}): string[] {
   const problems: string[] = [];
 
+  const hasOutfit = input.outfit !== undefined && input.outfit !== null && input.outfit !== '';
   const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
-  if (prompt.length < MY_AI_PHOTO_PROMPT_MIN || prompt.length > MY_AI_PHOTO_PROMPT_MAX) {
+  const hasPrompt = prompt.length > 0;
+
+  if (hasOutfit && hasPrompt) {
+    problems.push('outfit', 'prompt');
+  } else if (hasOutfit) {
+    if (!isMyAiOutfit(input.outfit)) problems.push('outfit');
+  } else if (
+    prompt.length < MY_AI_PHOTO_PROMPT_MIN ||
+    prompt.length > MY_AI_PHOTO_PROMPT_MAX
+  ) {
+    // Neither given, or a description that is too short or too long.
     problems.push('prompt');
   }
 

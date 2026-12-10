@@ -3711,6 +3711,16 @@ export const userCompanionPhotos = pgTable(
      *  a third one of theirs costs no migration here. */
     style: text('style').notNull().default('glam'),
 
+    /**
+     * The outfit id she was asked for, when one was picked rather than typed.
+     *
+     * NULL for a photograph described in the user's own words. `prompt` above
+     * still holds what was sent to the provider either way — this exists so
+     * the gallery can caption a tapped outfit as "Lingerie" instead of
+     * reciting the sentence that was composed from it.
+     */
+    outfit: text('outfit'),
+
     status: userCompanionStatus('status').notNull().default('generating'),
 
     /** The provider's async job id, kept only so an in-flight one can be polled. */

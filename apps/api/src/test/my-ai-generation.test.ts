@@ -128,17 +128,13 @@ describe('when she counts as drawn', () => {
   });
 
   /*
-   * THE REGRESSION ITSELF, twice over.
-   *
-   * First: having a URL is not having a picture — the download must sit
-   * behind the wait, not in front of it.
-   *
-   * Second, and the reason Honda arrived naked: the provider's REFERENCE
-   * image is never what we show. It is a single canonical body render and
-   * nothing on the character request dresses it. Her portrait is a prompted
-   * photograph, made after she is saved.
+   * HAVING A URL IS NOT HAVING A PICTURE — the download must sit behind the
+   * wait, not in front of it. The provider's 202 already names the image, but
+   * the file behind it 404s for the first ~11 seconds; the status endpoint
+   * says when it has been drawn and carries no `images` key at all. The first
+   * live creation failed 1.3 seconds in by trusting the 202 alone.
    */
-  it('waits for a drawn status, and never downloads the reference image', () => {
+  it('waits for a drawn status before fetching the image the 202 named', () => {
     const source = readFileSync(
       fileURLToPath(new URL('../services/my-ai/my-ai-service.ts', import.meta.url)),
       'utf8',
@@ -146,65 +142,75 @@ describe('when she counts as drawn', () => {
     expect(source).toContain('while (!isRendered(status) && now() < deadline)');
     expect(source).toContain('if (!isRendered(status)) {');
 
-    // The naked one is never fetched, by any name.
-    expect(source).not.toContain('nsfw_image');
-    expect(source).not.toContain('await downloadPortrait(');
-
-    // Her picture is asked for in words, after the save that mints her id.
-    expect(source).toContain('openingPhotoPrompt({');
-    expect(source.indexOf('await renderPhotoToFile(')).toBeGreaterThan(
-      source.indexOf('const characterId = await awaitSavedId('),
-    );
-  });
-
-  it('keeps her when the opening photo fails, rather than falling back to the nude one', () => {
-    // The character is the expensive, irreversible part and it is already
-    // saved by then. She arrives without a picture and her page invites one.
-    const source = readFileSync(
-      fileURLToPath(new URL('../services/my-ai/my-ai-service.ts', import.meta.url)),
-      'utf8',
-    );
-    expect(source).toContain("'my-ai: opening photo failed; she exists without a picture'");
-    // The picture's outcome is recorded; her own status is NOT re-asserted.
-    expect(source).toContain("portraitStatus: imagePath ? ('ready' as const) : ('failed' as const),");
+    // The address comes from the 202, and it is read AFTER the wait.
+    const wait = source.indexOf('while (!isRendered(status)');
+    const read = source.indexOf('started.images?.nsfw_image');
+    expect(read).toBeGreaterThan(wait);
   });
 
   /*
-   * ── SHE IS FINISHED BEFORE HER PHOTOGRAPH IS ──────────────────────────────
+   * ── HER PICTURE IS THE PROVIDER'S REFERENCE RENDER, AND IT IS NUDE ────────
    *
-   * Measured on staging four times: drawn in 15-19s, a further ~17s for the
-   * provider save, then a 53-second second render for her opening photograph.
-   * Nothing that makes her usable depends on the last two — her conversation
-   * is built from her own attributes — so `ready` is set at the drawing and
-   * the picture lands behind her. This is the ordering that makes creation
-   * take twenty seconds instead of ninety, so it is pinned here.
+   * A product decision taken deliberately, after the alternative was built
+   * and measured, and this test exists so that it cannot be undone by
+   * accident.
+   *
+   * Creation makes ONE render. Dressing her needs a second one, which takes
+   * 53 seconds that no provider parameter shortens, so it is no longer paid
+   * automatically: a companion is complete in 15-20 seconds instead of 85,
+   * and her owner is asked what to dress her in afterwards.
    */
-  it('marks her ready when she is drawn, long before the save and the photograph', () => {
+  it('shows the reference render and commissions no photograph of its own', () => {
     const source = readFileSync(
       fileURLToPath(new URL('../services/my-ai/my-ai-service.ts', import.meta.url)),
       'utf8',
     );
 
-    const flip = source.indexOf(".set({ status: 'ready', errorMessage: null, updatedAt: new Date() })");
-    const save = source.indexOf('const characterId = await awaitSavedId(');
-    const photo = source.indexOf('await renderPhotoToFile(');
+    // Her portrait is the reference image, downloaded into our own volume
+    // because the provider's URL is presigned and expires.
+    expect(source).toContain('started.images?.nsfw_image');
+    expect(source).toContain("downloadImage(referenceUrl, deps.storageDir, 'my-ai', companionId");
 
+    // And creation asks for NO prompted photograph. These are what the
+    // automatic bikini render used, and their absence is the change.
+    expect(source).not.toContain('openingPhotoPrompt');
+    expect(source).not.toContain('renderPhotoToFile');
+  });
+
+  /*
+   * ── SHE IS READY WHEN SHE IS DRAWN ────────────────────────────────────────
+   *
+   * The provider save takes a further ~17s and exists only to mint the
+   * numeric id the image endpoint needs. Nothing a user does with her depends
+   * on it: her conversation is built from her own attributes. So the flip to
+   * `ready` happens with her picture, before the save.
+   */
+  it('marks her ready with her picture, before the save that follows', () => {
+    const source = readFileSync(
+      fileURLToPath(new URL('../services/my-ai/my-ai-service.ts', import.meta.url)),
+      'utf8',
+    );
+
+    const flip = source.indexOf("status: 'ready',");
+    const save = source.indexOf('const characterId = await awaitSavedId(');
     expect(flip).toBeGreaterThan(-1);
     expect(flip).toBeLessThan(save);
-    expect(flip).toBeLessThan(photo);
 
-    // And the save still precedes the photograph: the provider answers
-    // `404 Character <guid> not found` when the image endpoint is handed a
-    // guid, so an unsaved character cannot be photographed at all.
-    expect(save).toBeLessThan(photo);
+    // Her portrait's outcome is settled in that same write, so there is no
+    // window where she is ready with her picture unaccounted for.
+    expect(source).toContain("portraitStatus: imagePath ? ('ready' as const) : ('failed' as const),");
   });
 
   it('does not fail a companion her owner is already talking to', () => {
     /*
-     * The provider save throws from between the flip and the photograph. Before
-     * this, such a throw reached the outer catch and marked her `failed` —
-     * "she could not be created", about a companion already on the list and
-     * answering messages.
+     * The provider save throws from AFTER the handover. Before the guard, such
+     * a throw reached the outer catch and marked her `failed` — "she could not
+     * be created", about a companion already on the list, with her picture, in
+     * the middle of a conversation.
+     *
+     * What a failed save actually costs is `providerCharacterId`, so she can
+     * never be given another photograph. That is reported by `canAddPhotos`
+     * rather than written anywhere: the absence of the id IS the fact.
      */
     const source = readFileSync(
       fileURLToPath(new URL('../services/my-ai/my-ai-service.ts', import.meta.url)),
@@ -212,11 +218,15 @@ describe('when she counts as drawn', () => {
     );
     expect(source).toContain('let isUsable = false;');
     expect(source).toContain('isUsable = true;');
+    expect(source).toContain('if (isUsable) return;');
 
-    const guard = source.indexOf('if (isUsable) {');
+    const guard = source.indexOf('if (isUsable) return;');
     const failCall = source.indexOf('await fail(\n      db,\n      companionId,');
     expect(guard).toBeGreaterThan(-1);
     expect(guard).toBeLessThan(failCall);
+
+    // A save that never reports an id leaves her portrait alone: she has one.
+    expect(source).not.toContain('markPortrait');
   });
 });
 

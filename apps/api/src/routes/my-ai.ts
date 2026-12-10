@@ -27,6 +27,7 @@ import {
   runPhotoGeneration,
   toPhotoWire,
 } from '../services/my-ai/my-ai-photos.js';
+import { outfitPhotoPrompt } from '../services/my-ai/oh-mapping.js';
 import {
   createCompanion,
   deleteCompanion,
@@ -253,8 +254,33 @@ export default async function myAiRoutes(
         });
       }
 
-      const body = request.body as { prompt: string; style: string };
-      const photo = await createPhoto(db, id, { prompt: body.prompt, style: body.style });
+      /*
+       * ── AN OUTFIT BECOMES A SENTENCE HERE, AND ONLY HERE ─────────────────
+       *
+       * The browser sends an outfit ID. The garment it means, and the setting
+       * that suits it, are decided server-side for the same reasons the
+       * wizard's attributes are: re-wording a scene needs no web deploy, a
+       * crafted request cannot smuggle prose into a vendor payload, and the
+       * outfit and its background cannot drift apart because one function
+       * composes both.
+       *
+       * A typed description is sent as typed. `myAiPhotoProblems` has already
+       * refused both at once, so exactly one of these holds.
+       */
+      const body = request.body as { prompt?: string; style: string; outfit?: string };
+      const chosen = body.outfit;
+
+      const photo = chosen
+        ? await createPhoto(db, id, {
+            prompt: outfitPhotoPrompt({
+              outfit: chosen,
+              companionId: companion.id,
+              attributes: companion.attributes,
+            }),
+            style: body.style,
+            outfit: chosen,
+          })
+        : await createPhoto(db, id, { prompt: body.prompt!, style: body.style });
 
       // Not awaited: the response goes back now and the work continues behind
       // it. `runPhotoGeneration` never throws.

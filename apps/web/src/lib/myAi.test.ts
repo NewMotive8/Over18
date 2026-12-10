@@ -15,7 +15,7 @@ import {
   type MyAiEthnicity,
 } from '@over18/shared';
 import { API_URL } from './api';
-import { MY_AI_PHOTO_IDEAS, myAiPhotoProblems } from '@over18/shared';
+import { MY_AI_OUTFITS, MY_AI_PHOTO_IDEAS, myAiPhotoProblems } from '@over18/shared';
 import { absoluteMediaUrl } from './media';
 
 const COMPLETE: MyAiDraft = {
@@ -290,18 +290,39 @@ describe('asking for another photo of her', () => {
   const composer = () =>
     readFileSync(new URL('../components/my-ai/PhotoComposer.tsx', import.meta.url), 'utf8');
 
-  it('is a box the user types in, not a menu to pick from', () => {
-    // The point of the feature is that the user decides. A fixed list of
-    // looks would be a different, smaller feature wearing this one's name.
+  it('is a menu AND a box, and the box is still the one that decides', () => {
+    /*
+     * There are outfit chips now, because picking one has to bring a setting
+     * that suits it and that is not work worth handing to someone who just
+     * wants to see her in a dress.
+     *
+     * But the box stays, and this holds it there. The feature was asked for
+     * as "any clothes and background of their choosing", and a menu that
+     * REPLACED the box would be a smaller feature wearing this one's name.
+     */
     const source = composer();
     expect(source).toContain('<textarea');
-    expect(source).toContain('onCreate({ prompt: prompt.trim(), style })');
+    expect(source).toContain('MY_AI_OUTFITS.map');
+    expect(source).toContain(
+      "onCreate(outfit ? { outfit, style } : { prompt: prompt.trim(), style })",
+    );
   });
 
   it('offers starting points that only fill the box', () => {
     // One tap replaces a blank box with an editable sentence; nothing locks.
-    expect(composer()).toContain('onClick={() => setPrompt(idea)}');
+    // Picking one also clears any chosen outfit, since only one is ever sent.
+    expect(composer()).toContain('setPrompt(idea);');
     expect(MY_AI_PHOTO_IDEAS.length).toBeGreaterThan(4);
+  });
+
+  it('lets the two choices clear each other, so neither is sent by accident', () => {
+    const source = composer();
+    // Typing wins over a lit chip, and a chip clears the box.
+    expect(source).toContain('setOutfit(null);');
+    expect(source).toContain('setPrompt(\'\');');
+    // Tapping the lit chip again unpicks it — the only way back to the box
+    // without deleting a sentence.
+    expect(source).toContain('setOutfit((current) => (current === id ? null : id));');
   });
 
   it('refuses an empty or oversized description, on both sides', () => {
@@ -422,5 +443,102 @@ describe('nobody waits on a blank screen while she is made', () => {
     expect(source).toContain("companion.portraitStatus === 'pending' ?");
     expect(source).toContain("label={companion.status === 'ready' ? 'Her photo is developing' : 'Creating…'}");
     expect(source).toContain('No photo yet');
+  });
+});
+
+/**
+ * ── DRESSING HER ────────────────────────────────────────────────────────────
+ *
+ * An outfit is a TAP that has to produce a garment and a setting that suits
+ * it, so it crosses the wire as an id and the server composes both. A
+ * description is anything the user says in their own words. The box does not
+ * go away: a menu that replaced it would be a smaller feature wearing this
+ * one's name.
+ */
+describe('choosing what she wears', () => {
+  it('takes an outfit on its own', () => {
+    expect(myAiPhotoProblems({ outfit: 'lingerie', style: 'glam' })).toEqual([]);
+    expect(myAiPhotoProblems({ outfit: 'bikini', style: 'amateur' })).toEqual([]);
+  });
+
+  it('accepts every outfit the picker can show', () => {
+    // A chip the validator rejects is a button that cannot be pressed.
+    for (const { id } of MY_AI_OUTFITS) {
+      expect(myAiPhotoProblems({ outfit: id, style: 'glam' }), id).toEqual([]);
+    }
+  });
+
+  it('rejects an outfit that is not one of ours', () => {
+    expect(myAiPhotoProblems({ outfit: 'spacesuit', style: 'glam' })).toContain('outfit');
+    expect(myAiPhotoProblems({ outfit: 42, style: 'glam' })).toContain('outfit');
+  });
+
+  it('refuses both at once rather than guessing which setting wins', () => {
+    const problems = myAiPhotoProblems({
+      outfit: 'bikini',
+      prompt: 'In a ballgown at the opera',
+      style: 'glam',
+    });
+    expect(problems).toContain('outfit');
+    expect(problems).toContain('prompt');
+  });
+
+  it('still wants one of them', () => {
+    expect(myAiPhotoProblems({ style: 'glam' })).toContain('prompt');
+    expect(myAiPhotoProblems({ outfit: '', prompt: '', style: 'glam' })).toContain('prompt');
+  });
+
+  it('keeps the box, and keeps it working', () => {
+    const composer = readFileSync(
+      new URL('../components/my-ai/PhotoComposer.tsx', import.meta.url),
+      'utf8',
+    );
+    // Chips above, box below — not instead of.
+    expect(composer).toContain('Dress her in');
+    expect(composer).toContain('or describe it yourself');
+    expect(composer).toContain('MY_AI_OUTFITS.map');
+    expect(composer).toContain('MY_AI_PHOTO_IDEAS.map');
+    // Exactly one of the two is ever sent.
+    expect(composer).toContain(
+      "onCreate(outfit ? { outfit, style } : { prompt: prompt.trim(), style })",
+    );
+  });
+
+  it('offers only clothed outfits in the prompt that says “dress her up”', () => {
+    /*
+     * Explicit requests are not removed from the product — they are typed
+     * into the box, in the user's own words, rather than tapped from a list
+     * the app put in front of them right after she was created.
+     */
+    for (const { label } of MY_AI_OUTFITS) {
+      expect(label).not.toMatch(/nude|naked|topless/i);
+    }
+  });
+
+  it('will not offer a photo button that is certain to fail', () => {
+    /*
+     * Her picture arrives before the provider finishes saving her, and the
+     * image endpoint takes only the id that save mints. So the invitation
+     * waits on `canAddPhotos` rather than on her being `ready`.
+     */
+    const prompt = readFileSync(
+      new URL('../components/my-ai/DressHerPrompt.tsx', import.meta.url),
+      'utf8',
+    );
+    expect(prompt).toContain('disabled={!canAddPhotos}');
+    expect(prompt).toContain('Finishing her off');
+  });
+
+  it('asks once per companion, not once per visit', () => {
+    const prompt = readFileSync(
+      new URL('../components/my-ai/DressHerPrompt.tsx', import.meta.url),
+      'utf8',
+    );
+    expect(prompt).toContain('wasDressPromptDismissed');
+    expect(prompt).toContain('rememberDressPromptDismissed');
+    // Storage can throw or come back empty in a private window; a prompt that
+    // cannot remember must still be dismissible.
+    expect(prompt.match(/try \{/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+    expect(prompt).toContain('catch {');
   });
 });

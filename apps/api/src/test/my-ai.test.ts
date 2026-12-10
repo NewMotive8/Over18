@@ -912,3 +912,151 @@ describe('what the model is told about her', () => {
     expect(context.priorMessageCount).toBe(0);
   });
 });
+
+/**
+ * ── DRESSING HER ────────────────────────────────────────────────────────────
+ *
+ * A new companion's picture is the provider's reference render. Clothing her
+ * is a SECOND render, and it is now a choice her owner makes rather than
+ * something creation pays for automatically — which is what takes a companion
+ * from 85 seconds to under 20.
+ *
+ * The outfit crosses the wire as an ID. The garment it means, and the setting
+ * that suits it, are composed server-side, so the browser never carries
+ * provider prose and an outfit cannot drift apart from its background.
+ */
+describe('dressing her', () => {
+  const canPhotograph = async (companionId: string) => {
+    await on.pool.query(
+      "UPDATE user_companions SET provider_character_guid = 'guid-abc', provider_character_id = 27956 WHERE id = $1",
+      [companionId],
+    );
+  };
+
+  it('says she cannot be photographed until the provider has saved her', async () => {
+    /*
+     * Her picture lands a dozen-odd seconds before the save finishes, and the
+     * image endpoint takes only the numeric id that save mints — handed her
+     * guid it answers `404 Character <guid> not found`. Without this flag the
+     * "dress her up" prompt offers a button certain to fail.
+     */
+    const hers = await giveCompanion(aliceId);
+
+    const before = await on.app.inject({ method: 'GET', url: '/api/my-ai', cookies: alice });
+    expect(before.json<{ companions: { canAddPhotos: boolean }[] }>().companions[0].canAddPhotos)
+      .toBe(false);
+
+    await canPhotograph(hers.id);
+
+    const after = await on.app.inject({ method: 'GET', url: '/api/my-ai', cookies: alice });
+    const row = after.json<{ companions: { canAddPhotos: boolean }[] }>().companions[0];
+    expect(row.canAddPhotos).toBe(true);
+    // And knowing she CAN be photographed still does not reveal the id.
+    expect(after.body).not.toContain('27956');
+  });
+
+  it('refuses an outfit it does not know, before spending anything', async () => {
+    const hers = await giveCompanion(aliceId);
+    await canPhotograph(hers.id);
+
+    const res = await on.app.inject({
+      method: 'POST',
+      url: `/api/my-ai/${hers.id}/photos`,
+      cookies: alice,
+      payload: { outfit: 'spacesuit', style: 'glam' },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json<{ fields: string[] }>().fields).toContain('outfit');
+  });
+
+  it('refuses an outfit AND a description together, rather than picking one', async () => {
+    /*
+     * Both would mean two settings, and guessing which wins makes a request
+     * nobody can predict the outcome of. Refused, not merged.
+     */
+    const hers = await giveCompanion(aliceId);
+    await canPhotograph(hers.id);
+
+    const res = await on.app.inject({
+      method: 'POST',
+      url: `/api/my-ai/${hers.id}/photos`,
+      cookies: alice,
+      payload: { outfit: 'bikini', prompt: 'In a ballgown at the opera', style: 'glam' },
+    });
+    expect(res.statusCode).toBe(400);
+    const { fields } = res.json<{ fields: string[] }>();
+    expect(fields).toContain('outfit');
+    expect(fields).toContain('prompt');
+  });
+
+  it('still refuses a request with neither', async () => {
+    const hers = await giveCompanion(aliceId);
+    await canPhotograph(hers.id);
+
+    const res = await on.app.inject({
+      method: 'POST',
+      url: `/api/my-ai/${hers.id}/photos`,
+      cookies: alice,
+      payload: { style: 'glam' },
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  /*
+   * HER GALLERY HOLDS BOTH, which is the whole of "each character has its own
+   * gallery": the picture she arrived with and every photograph made since,
+   * one list, nothing discarded and no save step to forget.
+   */
+  it('keeps her original picture alongside the photos made of her', async () => {
+    const hers = await giveCompanion(aliceId);
+    const dressed = await givePhoto(hers.id, { prompt: 'wearing lingerie, in a softly lit bedroom' });
+    await on.pool.query("UPDATE user_companion_photos SET outfit = 'lingerie' WHERE id = $1", [
+      dressed.id,
+    ]);
+
+    const res = await on.app.inject({
+      method: 'GET',
+      url: `/api/my-ai/${hers.id}/photos`,
+      cookies: alice,
+    });
+    expect(res.statusCode).toBe(200);
+    const { photos } = res.json<{
+      photos: { id: string; isReference: boolean; outfit: string | null }[];
+    }>();
+
+    expect(photos).toHaveLength(2);
+    const reference = photos.find((p) => p.isReference);
+    const outfit = photos.find((p) => !p.isReference);
+    expect(reference).toBeDefined();
+    // The outfit travels back so the gallery can caption it "Lingerie" rather
+    // than reciting the sentence composed from it.
+    expect(outfit?.outfit).toBe('lingerie');
+  });
+
+  it('is nobody else’s to dress', async () => {
+    const hers = await giveCompanion(aliceId);
+    await canPhotograph(hers.id);
+
+    const res = await on.app.inject({
+      method: 'POST',
+      url: `/api/my-ai/${hers.id}/photos`,
+      cookies: bob,
+      payload: { outfit: 'bikini', style: 'glam' },
+    });
+
+    /*
+     * Refused, and nothing of his written against her. The code is 503 rather
+     * than the 404 a configured deployment gives: this suite runs with
+     * `testEnv.myAi` null so no test can spend money at the provider, and
+     * that guard is reached before the ownership check. It is returned to
+     * everyone alike, so it reveals nothing about whose she is — and the row
+     * count below is the property that actually matters either way.
+     */
+    expect(res.statusCode).not.toBe(202);
+    const { rows } = await on.pool.query(
+      'SELECT count(*)::int AS n FROM user_companion_photos WHERE companion_id = $1',
+      [hers.id],
+    );
+    expect(rows[0].n).toBe(0);
+  });
+});

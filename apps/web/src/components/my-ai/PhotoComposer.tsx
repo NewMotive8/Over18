@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  MY_AI_OUTFITS,
   MY_AI_PHOTO_IDEAS,
   MY_AI_PHOTO_PROMPT_MAX,
   MY_AI_PHOTO_STYLES,
@@ -9,48 +10,113 @@ import {
 /**
  * Asking for another photograph of a companion.
  *
- * ── A BOX, NOT A MENU ───────────────────────────────────────────────────────
+ * ── AN OUTFIT OR A BOX, AND THE BOX DOES NOT GO AWAY ────────────────────────
  *
- * The point of the feature is that the user decides: an outfit, no outfit, a
- * place, a mood. A fixed list of looks would be a different, smaller feature
- * wearing this one's name. So whatever is typed is what gets sent.
+ * Two ways in, and keeping both is the design.
  *
- * The ideas below are STARTING POINTS, not options. A blank box is the
- * hardest thing in an interface to answer, and one tap replaces it with a
- * sentence that can then be edited word by word. Nothing is locked by picking
- * one.
+ * An OUTFIT is one tap, and it is the fast path most people want: it sends an
+ * id, and the SERVER turns it into a garment plus a setting that suits it, so
+ * "Lingerie" cannot come back standing on a beach. Choosing a background is
+ * not work worth handing to someone who just wants to see her in a dress.
+ *
+ * The BOX is the feature as originally asked for — any clothes, any place, in
+ * the user's own words — and a menu that replaced it would be a smaller
+ * feature wearing this one's name. So the chips sit above it, not instead of
+ * it, and the sentences under "or start from one of these" remain editable
+ * starting points rather than options.
+ *
+ * Picking an outfit CLEARS the box and vice versa, because the API refuses
+ * both at once: merging them would mean guessing which of two settings wins,
+ * and a request whose outcome depends on that guess is one nobody can
+ * predict.
  *
  * ── IT SAYS WHAT IT COSTS, BECAUSE IT COSTS SOMETHING ───────────────────────
  *
- * Each photograph is a real charge at the provider. Credits are not wired up
- * yet, and this does not pretend they are — but the button says "Create
- * photo" rather than something frictionless, and one is made at a time.
+ * Each photograph is a real charge at the provider and takes the better part
+ * of a minute. Credits are not wired up yet, and this does not pretend they
+ * are — but the button says "Create photo" rather than something
+ * frictionless, and one is made at a time.
  */
 export interface PhotoComposerProps {
   name: string;
   busy: boolean;
   onCancel: () => void;
-  onCreate: (input: { prompt: string; style: string }) => void;
+  onCreate: (input: { prompt?: string; style: string; outfit?: string }) => void;
+  /** Preselected when the user arrived here from the "dress her up" prompt. */
+  initialOutfit?: string | null;
 }
 
-export default function PhotoComposer({ name, busy, onCancel, onCreate }: PhotoComposerProps) {
+export default function PhotoComposer({
+  name,
+  busy,
+  onCancel,
+  onCreate,
+  initialOutfit = null,
+}: PhotoComposerProps) {
   const [prompt, setPrompt] = useState('');
+  const [outfit, setOutfit] = useState<string | null>(initialOutfit);
   const [style, setStyle] = useState<string>(MY_AI_PHOTO_STYLES[0].id);
-  const ready = myAiPhotoProblems({ prompt, style }).length === 0;
+
+  /* Exactly one of the two is ever set, so this mirrors what will be sent. */
+  const ready =
+    myAiPhotoProblems(outfit ? { outfit, style } : { prompt, style }).length === 0;
+
+  const chooseOutfit = (id: string) => {
+    // Tapping the chosen one again unpicks it, which is the only way back to
+    // the box without deleting a sentence.
+    setOutfit((current) => (current === id ? null : id));
+    setPrompt('');
+  };
 
   return (
     <div className="flex flex-col gap-4 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4">
       <div>
         <h3 className="text-base font-semibold text-white">A new photo of {name}</h3>
         <p className="mt-1 text-xs leading-relaxed text-zinc-400">
-          Describe what you want to see — what she is wearing, or not, and where she is.
+          Pick something for her to wear, or describe exactly what you want to see.
         </p>
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <span className="text-xs font-medium text-zinc-400">Dress her in</span>
+        <div className="flex flex-wrap gap-2">
+          {MY_AI_OUTFITS.map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              onClick={() => chooseOutfit(option.id)}
+              aria-pressed={outfit === option.id}
+              className={`rounded-full border px-3.5 py-2 text-xs font-medium transition-colors ${
+                outfit === option.id
+                  ? 'border-rose-500 bg-rose-500/15 text-rose-200'
+                  : 'border-zinc-700 text-zinc-300 hover:border-zinc-500 hover:text-white'
+              }`}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+        <p className="text-xs text-zinc-600">
+          {outfit
+            ? 'A setting that suits it is chosen for you.'
+            : 'Each one comes with somewhere that suits it.'}
+        </p>
+      </div>
+
+      <div className="flex items-center gap-3">
+        <span className="h-px flex-1 bg-zinc-800" />
+        <span className="text-xs text-zinc-600">or describe it yourself</span>
+        <span className="h-px flex-1 bg-zinc-800" />
       </div>
 
       <div className="flex flex-col gap-2">
         <textarea
           value={prompt}
-          onChange={(e) => setPrompt(e.target.value.slice(0, MY_AI_PHOTO_PROMPT_MAX))}
+          onChange={(e) => {
+            setPrompt(e.target.value.slice(0, MY_AI_PHOTO_PROMPT_MAX));
+            // Typing is a choice too, and it wins over whatever chip was lit.
+            setOutfit(null);
+          }}
           rows={3}
           placeholder="In black lingerie, on a bed, warm lamplight"
           aria-label={`What ${name} should be doing in the photo`}
@@ -70,7 +136,10 @@ export default function PhotoComposer({ name, busy, onCancel, onCreate }: PhotoC
             <button
               key={idea}
               type="button"
-              onClick={() => setPrompt(idea)}
+              onClick={() => {
+                setPrompt(idea);
+                setOutfit(null);
+              }}
               className="rounded-full border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 transition-colors hover:border-zinc-500 hover:text-white"
             >
               {idea}
@@ -116,7 +185,8 @@ export default function PhotoComposer({ name, busy, onCancel, onCreate }: PhotoC
         </button>
         <button
           type="button"
-          onClick={() => onCreate({ prompt: prompt.trim(), style })}
+          /* One or the other, never both — see `myAiPhotoProblems`. */
+          onClick={() => onCreate(outfit ? { outfit, style } : { prompt: prompt.trim(), style })}
           disabled={!ready || busy}
           className="flex-1 rounded-xl bg-rose-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-rose-500 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500"
         >

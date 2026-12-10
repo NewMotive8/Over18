@@ -12,10 +12,13 @@ import {
   MY_AI_JOBS,
   MY_AI_PERSONALITIES,
   MY_AI_RELATIONSHIPS,
+  MY_AI_OUTFITS,
 } from '@over18/shared';
 import {
+  KNOWN_OUTFITS,
   PORTRAIT_OUTFIT,
   PORTRAIT_SCENES,
+  outfitPhotoPrompt,
   dateOfBirthForAge,
   openingPhotoPrompt,
   portraitSceneFor,
@@ -233,5 +236,99 @@ describe('what she wears, and where she stands', () => {
 
   it('stays inside the provider’s 1,000-character limit with everything on', () => {
     expect((build({ hairStyle: 'braids' }).additionalDescription ?? '').length).toBeLessThan(1000);
+  });
+});
+
+/**
+ * ── EVERY OUTFIT BRINGS ITS OWN BACKGROUND ──────────────────────────────────
+ *
+ * The reason an outfit is an ID and not a sentence the browser types. Picking
+ * a garment has to pick a place that suits it: nothing in the provider's
+ * request does that for us (an unprompted photograph arrives against a studio
+ * void), and a shared pool of scenes would put lingerie on a beach.
+ */
+describe('dressing her', () => {
+  const attributes = (): MyAiAttributes => ({
+    ethnicity: 'latina', hairColour: 'blonde', hairStyle: 'wavy', eyeColour: 'green',
+    figure: 'curvy', breasts: 'large', butt: 'medium', personality: 'flirty',
+    relationship: 'girlfriend', job: 'nurse', interests: ['yoga'],
+  });
+
+  it('knows every outfit the browser can offer, and nothing else', () => {
+    // The shared list is what the UI renders; this file is what renders the
+    // picture. A value in one and not the other is a button that 500s.
+    expect([...KNOWN_OUTFITS].sort()).toEqual([...MY_AI_OUTFITS.map((o) => o.id)].sort());
+  });
+
+  it('refuses an outfit it has no mapping for, rather than guessing', () => {
+    expect(() =>
+      outfitPhotoPrompt({ outfit: 'spacesuit', companionId: 'c1', attributes: attributes() }),
+    ).toThrow(/no outfit mapping/);
+  });
+
+  it('puts her somewhere that suits what she is wearing', () => {
+    const indoors = /bedroom|bed|hotel|suite|window|doorway|kitchen|balcony/;
+
+    const lingerie = outfitPhotoPrompt({
+      outfit: 'lingerie', companionId: 'c1', attributes: attributes(),
+    });
+    expect(lingerie).toContain('wearing lingerie');
+    expect(lingerie).toMatch(indoors);
+    // The thing this test exists to stop.
+    expect(lingerie).not.toMatch(/beach|swimming pool|jetty|palm/);
+
+    const bikini = outfitPhotoPrompt({
+      outfit: 'bikini', companionId: 'c1', attributes: attributes(),
+    });
+    expect(bikini).toContain('wearing a bikini');
+    expect(bikini).toMatch(/beach|pool|balcony|terrace|jetty/);
+
+    const gym = outfitPhotoPrompt({ outfit: 'gym', companionId: 'c1', attributes: attributes() });
+    expect(gym).toMatch(/gym|yoga studio|running track|mat/);
+    expect(gym).not.toMatch(/bed\b|cocktail/);
+  });
+
+  it('frames her the way the opening portrait did, because heads were cropped', () => {
+    for (const { id } of MY_AI_OUTFITS) {
+      const prompt = outfitPhotoPrompt({ outfit: id, companionId: 'c1', attributes: attributes() });
+      expect(prompt, id).toContain('full body');
+      expect(prompt, id).toContain('her face clearly visible');
+    }
+  });
+
+  it('gives one companion a different place for each outfit', () => {
+    // Seeded on companion AND outfit, so a gallery of her in four things is
+    // not four photographs taken in the same room.
+    const places = new Set(
+      ['bikini', 'lingerie', 'nightdress', 'blackdress'].map((outfit) =>
+        outfitPhotoPrompt({ outfit, companionId: 'same-her', attributes: attributes() }),
+      ),
+    );
+    expect(places.size).toBe(4);
+  });
+
+  it('is deterministic, so asking twice does not move her', () => {
+    const once = outfitPhotoPrompt({ outfit: 'bikini', companionId: 'c9', attributes: attributes() });
+    const twice = outfitPhotoPrompt({ outfit: 'bikini', companionId: 'c9', attributes: attributes() });
+    expect(once).toBe(twice);
+  });
+
+  it('spreads companions across the scenes rather than stacking them', () => {
+    const seen = new Set(
+      Array.from({ length: 40 }, (_, i) =>
+        outfitPhotoPrompt({ outfit: 'bikini', companionId: `c${i}`, attributes: attributes() }),
+      ),
+    );
+    expect(seen.size).toBeGreaterThan(1);
+  });
+
+  it('every outfit offered is clothed, because the prompt says "dress her up"', () => {
+    // Explicit requests are not removed from the product — they are typed
+    // into the box, in the user's own words, rather than tapped from a list
+    // the app put in front of them.
+    for (const { id } of MY_AI_OUTFITS) {
+      const prompt = outfitPhotoPrompt({ outfit: id, companionId: 'c1', attributes: attributes() });
+      expect(prompt, id).not.toMatch(/\bnude\b|\bnaked\b|topless/i);
+    }
   });
 });

@@ -170,7 +170,16 @@ export const myAiApi = {
   },
 
   /** Asks for another photograph of her. Costs money at the provider. */
-  createPhoto(id: string, body: { prompt: string; style: string }): Promise<{ photo: MyAiPhoto }> {
+  /**
+   * Ask for another photograph: either an `outfit` id, which the SERVER turns
+   * into a garment and a setting that suits it, or a `prompt` in the user's
+   * own words. Never both — the API refuses that rather than guessing which
+   * setting wins.
+   */
+  createPhoto(
+    id: string,
+    body: { prompt?: string; style: string; outfit?: string },
+  ): Promise<{ photo: MyAiPhoto }> {
     return request<{ photo: MyAiPhoto }>(`/api/my-ai/${encodeURIComponent(id)}/photos`, {
       method: 'POST',
       body: JSON.stringify(body),

@@ -1,0 +1,11 @@
+-- My AI: which outfit was chosen, for the gallery to say so.
+--
+-- `prompt` keeps holding what was actually sent to the provider, because that
+-- is what the generation reads and what a retry would have to send again. But
+-- an outfit CHOICE composes a prompt of its own -- "wearing lingerie, in a
+-- softly lit bedroom, full body, her face clearly visible" -- and a caption of
+-- prompt engineering under every photograph is not what the user asked for.
+--
+-- NULL for a photograph described in the user's own words, which is already
+-- its own caption.
+ALTER TABLE "user_companion_photos" ADD COLUMN "outfit" text;

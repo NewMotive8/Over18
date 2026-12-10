@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import type { MyAiCompanion, MyAiPhoto } from '@over18/shared';
+import { MY_AI_OUTFITS, type MyAiCompanion, type MyAiPhoto } from '@over18/shared';
 import { ApiRequestError, myAiApi } from '../lib/api';
 import { absoluteMediaUrl } from '../lib/media';
 import CreatingPortrait from '../components/my-ai/CreatingPortrait';
+import DressHerPrompt, {
+  rememberDressPromptDismissed,
+  wasDressPromptDismissed,
+} from '../components/my-ai/DressHerPrompt';
 import PhotoComposer from '../components/my-ai/PhotoComposer';
 import { ChevronLeftIcon, MessageIcon, TrashIcon } from '../components/icons';
 
@@ -28,6 +32,15 @@ import { ChevronLeftIcon, MessageIcon, TrashIcon } from '../components/icons';
 const POLL_INTERVAL_MS = 3_000;
 const POLL_MAX_ATTEMPTS = 100;
 
+/**
+ * The label of a tapped outfit, or empty for one described in words.
+ *
+ * Looked up rather than stored, so re-naming an outfit renames it everywhere
+ * at once — including under photographs taken before the change.
+ */
+const outfitLabel = (photo: MyAiPhoto): string =>
+  MY_AI_OUTFITS.find((o) => o.id === photo.outfit)?.label ?? '';
+
 export default function MyAiCompanionPage() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
@@ -38,6 +51,15 @@ export default function MyAiCompanionPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [composing, setComposing] = useState(false);
   const [starting, setStarting] = useState(false);
+  /**
+   * Whether to invite the user to dress her.
+   *
+   * Seeded from `localStorage` so a companion already dealt with does not ask
+   * again on every visit, and read once on mount rather than on every render.
+   */
+  const [dressPrompt, setDressPrompt] = useState(() => !wasDressPromptDismissed(id));
+  /** Preselected in the composer when the invitation was taken. */
+  const [pickedOutfit, setPickedOutfit] = useState<string | null>(null);
   const [deletingPhoto, setDeletingPhoto] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
@@ -103,7 +125,7 @@ export default function MyAiCompanionPage() {
     return () => window.clearTimeout(timer);
   }, [load, companion?.portraitStatus, photos]);
 
-  const createPhoto = async (input: { prompt: string; style: string }) => {
+  const createPhoto = async (input: { prompt?: string; style: string; outfit?: string }) => {
     setStarting(true);
     setNotice(null);
     try {
@@ -112,6 +134,13 @@ export default function MyAiCompanionPage() {
       // the server's, and guessing it here is how the two drift apart.
       await load();
       setComposing(false);
+      /*
+       * The invitation has been taken, so it stops inviting — and it stays
+       * gone on the next visit, not just this one. Someone who has dressed
+       * her once knows the wardrobe is there.
+       */
+      setDressPrompt(false);
+      rememberDressPromptDismissed(id);
     } catch (err) {
       setNotice(
         err instanceof ApiRequestError
@@ -216,11 +245,38 @@ export default function MyAiCompanionPage() {
         Chat with {companion.name}
       </Link>
 
+      {/*
+        * THE INVITATION TO DRESS HER, which is what replaced the automatic
+        * bikini photograph creation used to pay for. Shown only while she has
+        * no photographs of her own: once she has one, the wardrobe has been
+        * found and "New photo" below is the way back to it.
+        */}
+      {dressPrompt && !composing && photos.filter((p) => !p.isReference).length === 0 && (
+        <DressHerPrompt
+          name={companion.name}
+          canAddPhotos={companion.canAddPhotos}
+          onPick={(outfit) => {
+            // Straight into the composer with it chosen, rather than firing a
+            // paid render from one tap with no confirmation.
+            setPickedOutfit(outfit);
+            setComposing(true);
+          }}
+          onDismiss={() => {
+            setDressPrompt(false);
+            rememberDressPromptDismissed(id);
+          }}
+        />
+      )}
+
       {composing ? (
         <PhotoComposer
           name={companion.name}
           busy={starting}
-          onCancel={() => setComposing(false)}
+          initialOutfit={pickedOutfit}
+          onCancel={() => {
+            setComposing(false);
+            setPickedOutfit(null);
+          }}
           onCreate={createPhoto}
         />
       ) : (
@@ -383,8 +439,15 @@ function GalleryPhoto({
         )}
       </div>
 
+      {/*
+        * A TAPPED OUTFIT IS CAPTIONED BY ITS LABEL, not by the sentence the
+        * server composed from it — "wearing lingerie, in a softly lit
+        * bedroom, full body, her face clearly visible" is a prompt, not a
+        * caption. A typed description is already the user's own words, so it
+        * stands as written.
+        */}
       <figcaption className="px-4 py-3 text-xs leading-relaxed text-zinc-500">
-        {photo.isReference ? 'Her original picture' : photo.prompt}
+        {photo.isReference ? 'Her original picture' : outfitLabel(photo) || photo.prompt}
       </figcaption>
     </figure>
   );

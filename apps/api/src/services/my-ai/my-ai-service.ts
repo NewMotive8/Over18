@@ -3,9 +3,9 @@ import type { MyAiCompanion, MyAiDraft } from '@over18/shared';
 import type { Db } from '../../db/client.js';
 import { userCompanions, type UserCompanionRow } from '../../db/schema.js';
 import type { MyAiEnv } from '../../env.js';
-import { removeImage } from './media.js';
-import { photoPathsFor, renderPhotoToFile } from './my-ai-photos.js';
-import { openingPhotoPrompt, toOhPayload, type OhCharacterPayload } from './oh-mapping.js';
+import { downloadImage, removeImage } from './media.js';
+import { photoPathsFor } from './my-ai-photos.js';
+import { toOhPayload, type OhCharacterPayload } from './oh-mapping.js';
 import {
   generateCharacter,
   getCharacterStatus,
@@ -66,6 +66,17 @@ export function toWire(row: UserCompanionRow): MyAiCompanion {
      * something one person made for themselves.
      */
     imageUrl: row.imagePath ? `/api/my-ai/${row.id}/image` : null,
+    /*
+     * HER PICTURE ARRIVES BEFORE SHE CAN BE GIVEN ANOTHER ONE.
+     *
+     * The provider's image endpoint takes the numeric id a SAVE mints, and
+     * nothing else — handed her guid it answers `404 Character <guid> not
+     * found`. The save finishes a dozen-odd seconds after her portrait is
+     * downloaded and shown, so for that window she is complete on screen and
+     * cannot yet be photographed. The client needs to know which, or the
+     * "dress her up" prompt offers a button certain to fail.
+     */
+    canAddPhotos: row.providerCharacterId !== null,
     createdAt: row.createdAt.toISOString(),
   };
 }
@@ -198,21 +209,6 @@ const fail = async (db: Db, id: string, message: string) => {
 };
 
 /**
- * Settle the PHOTOGRAPH's outcome, leaving her alone.
- *
- * Used for every way the picture can be lost after she is already `ready` and
- * in use — a provider save that never reports an id, a render that throws.
- * Deliberately never touches `status`: she is finished and may be mid
- * conversation, and the only thing that failed is a picture.
- */
-const markPortrait = async (db: Db, id: string, outcome: 'ready' | 'failed') => {
-  await db
-    .update(userCompanions)
-    .set({ portraitStatus: outcome, updatedAt: new Date() })
-    .where(eq(userCompanions.id, id));
-};
-
-/**
  * Drive one generation to completion. Never throws — a background job that
  * rejects takes the reason with it; this one always lands the row in a
  * terminal state the owner can see.
@@ -283,18 +279,27 @@ export async function runGeneration(deps: GenerationDeps, companionId: string): 
     }
 
     /*
-     * ── HER REFERENCE IMAGE IS DELIBERATELY NOT DOWNLOADED ──────────────────
+     * ── HER REFERENCE IMAGE IS HER PICTURE, AND IT IS NUDE ──────────────────
      *
-     * It exists, and `imageUrl` points at it, and it is NAKED — every time,
-     * whatever we send. It is a single canonical body render, and nothing on
-     * the character request controls clothing: `additionalDescription` is
-     * documented as traits (a piercing, freckles, a tattoo), and
-     * `contentLevel` is a ceiling on what she will engage with rather than an
-     * instruction about what to draw. Both were tried. Honda arrived naked.
+     * A deliberate product decision, taken knowingly after the alternative
+     * was built and measured.
      *
-     * So the provider keeps that image as their own record of her, and the
-     * picture WE show is asked for in words below. Nothing nude is ever
-     * downloaded or displayed unless her owner asks for it in so many words.
+     * This image is the ONLY one the character request produces, and it is
+     * naked every time whatever we send: `additionalDescription` is traits (a
+     * piercing, freckles, a tattoo) and `contentLevel` is a ceiling on what
+     * she will engage with, not an instruction about what to draw. Both were
+     * tried; three companions arrived nude.
+     *
+     * Dressing her therefore costs a SECOND render, and that render takes 53
+     * seconds that no provider parameter can shorten. For a while creation
+     * paid it automatically so that no card was ever nude. It is not paid
+     * automatically any more: using this image means a companion is complete,
+     * picture and all, in 15-20 seconds instead of 85, for one render instead
+     * of two.
+     *
+     * What replaces the automatic photograph is a CHOICE — her owner is asked
+     * what to dress her in, and that is the paid render. See
+     * `outfitPhotoPrompt`.
      */
 
     /*
@@ -322,17 +327,51 @@ export async function runGeneration(deps: GenerationDeps, companionId: string): 
      */
     log.info({ companionId, afterSeconds: since() }, 'my-ai: character drawn');
 
+    /*
+     * THE URL CAME FROM THE 202, NOT FROM THE POLL — and this is the trap
+     * that broke the first live creation. The accepting response already
+     * names the image, but the file behind it 404s for the first ~11 seconds
+     * because it has not been drawn yet; the status endpoint says when it HAS
+     * been drawn but carries no `images` key at all. So readiness comes from
+     * the loop above and the address comes from the 202, and neither alone is
+     * enough. `downloadImage` still retries 404/403, because the bytes land a
+     * moment behind the status.
+     */
+    const referenceUrl = started.images?.nsfw_image ?? null;
+    let imagePath: string | null = null;
+    if (referenceUrl) {
+      try {
+        imagePath = await downloadImage(referenceUrl, deps.storageDir, 'my-ai', companionId, sleep);
+      } catch (cause) {
+        log.warn({ companionId, providerDetail: String(cause) }, 'my-ai: reference download failed');
+      }
+    } else {
+      log.warn({ companionId }, 'my-ai: the provider named no reference image');
+    }
+
     const [usable] = await db
       .update(userCompanions)
-      .set({ status: 'ready', errorMessage: null, updatedAt: new Date() })
+      .set({
+        status: 'ready',
+        imagePath,
+        portraitStatus: imagePath ? ('ready' as const) : ('failed' as const),
+        errorMessage: null,
+        updatedAt: new Date(),
+      })
       .where(eq(userCompanions.id, companionId))
       .returning();
     if (!usable) {
+      // She was deleted mid-generation; the bytes just written belong to
+      // nobody, and nothing will ever reference them again.
+      if (imagePath) await removeImage(imagePath, deps.storageDir);
       log.info({ companionId }, 'my-ai companion was deleted while being created');
       return;
     }
     isUsable = true;
-    log.info({ companionId, afterSeconds: since() }, 'my-ai companion ready');
+    log.info(
+      { companionId, withPhoto: imagePath !== null, afterSeconds: since() },
+      'my-ai companion ready',
+    );
 
     /*
      * SAVE HER AT THE PROVIDER, which is what mints the numeric id. A
@@ -348,14 +387,19 @@ export async function runGeneration(deps: GenerationDeps, companionId: string): 
      * 400), and a companion who is finished but unsaved could never be
      * photographed again.
      *
-     * A FAILURE HERE NO LONGER FAILS HER. She is already `ready` and her owner
-     * is already talking to her; only the photograph is lost.
+     * A FAILURE HERE COSTS HER NOTHING SHE ALREADY HAS. She is `ready`, her
+     * picture is downloaded and her owner can talk to her — what is lost is
+     * the ABILITY TO BE PHOTOGRAPHED, now and for good, because the id the
+     * image endpoint needs is minted here or nowhere.
+     *
+     * So `portrait_status` is deliberately left alone: she has a portrait.
+     * `providerCharacterId` stays null, which is what `canAddPhotos` reports
+     * to the client, and the outfit prompt simply never offers itself.
      */
     await saveCharacter(env, started.characterGuid);
     const characterId = await awaitSavedId(deps, started.characterGuid);
     if (characterId === null) {
-      log.warn({ companionId }, 'my-ai: provider save did not report an id in time');
-      await markPortrait(db, companionId, 'failed');
+      log.warn({ companionId }, 'my-ai: provider save did not report an id in time; she cannot be photographed');
       return;
     }
 
@@ -380,69 +424,24 @@ export async function runGeneration(deps: GenerationDeps, companionId: string): 
      * that is not pornographic by default, and there is no cheaper mechanism
      * at this provider.
      */
-    log.info({ companionId, afterSeconds: since() }, 'my-ai: character saved');
-
-    const prompt = openingPhotoPrompt({ name: withId.name, attributes: withId.attributes });
-    let imagePath: string | null = null;
-    try {
-      imagePath = await renderPhotoToFile({ db, env, storageDir: deps.storageDir, log, sleep, now }, withId, {
-        prompt,
-        style: 'glam',
-        subdir: 'my-ai',
-        fileId: companionId,
-      });
-    } catch (cause) {
-      /*
-       * SHE STILL EXISTS — and by now her owner may well be mid-conversation
-       * with her, because she became `ready` a minute ago. The expensive,
-       * irreversible part is done; losing her over a failed photograph would
-       * throw away the thing that cost the most. Her page invites a picture
-       * instead. What must never happen is falling back to the nude reference
-       * to fill the gap.
-       */
-      log.warn(
-        { companionId, providerDetail: cause instanceof OhRequestError ? cause.providerDetail : String(cause) },
-        'my-ai: opening photo failed; she exists without a picture',
-      );
-    }
-
     /*
-     * HER STATUS IS NOT TOUCHED HERE. She was marked `ready` the moment she
-     * was drawn, and re-asserting it now would quietly undo anything that
-     * happened to her in the meantime.
-     */
-    const finished = await db
-      .update(userCompanions)
-      .set({
-        imagePath,
-        portraitStatus: imagePath ? ('ready' as const) : ('failed' as const),
-        updatedAt: new Date(),
-      })
-      .where(eq(userCompanions.id, companionId))
-      .returning({ id: userCompanions.id });
-
-    /*
-     * SHE WAS DELETED WHILE SHE WAS BEING MADE. Nothing to update means the
-     * row is gone, so the file just written belongs to nobody — remove it, or
-     * a user who deleted a companion mid-generation leaves a picture behind
-     * that nothing will ever reference or clean up.
-     */
-    if (finished.length === 0) {
-      if (imagePath) await removeImage(imagePath, deps.storageDir);
-      log.info({ companionId }, 'my-ai companion was deleted while being created; portrait discarded');
-      return;
-    }
-
-    /*
-     * The stage timings are logged because "it took over a minute" was
-     * otherwise a question only archaeology could answer: three provider
-     * jobs, and no way to tell which one was slow without reconstructing it
-     * from timestamps afterwards. `afterSeconds` here is the PHOTOGRAPH's
-     * arrival, long after the companion's own.
+     * ── AND THAT IS THE END OF CREATION ─────────────────────────────────────
+     *
+     * No photograph is commissioned here any more. One used to be — a bikini
+     * and somewhere bright, automatic, so that no card was ever nude — and it
+     * cost 53 seconds and a second render on every companion ever made.
+     *
+     * Her owner is asked instead. What they pick is the render, it is theirs,
+     * and the time it takes is spent on something they chose rather than on a
+     * default they were waiting out. The save above is what makes it
+     * possible: it mints the only id the provider's image endpoint accepts.
+     *
+     * `withId` is read for nothing else now, so the log line is where the
+     * work ends.
      */
     log.info(
-      { companionId, withPhoto: imagePath !== null, afterSeconds: since() },
-      'my-ai: opening photo settled',
+      { companionId, providerCharacterId: withId.providerCharacterId, afterSeconds: since() },
+      'my-ai: character saved; she can be photographed',
     );
   } catch (cause) {
     // Provider text goes to the log; the owner gets something plain.
@@ -452,16 +451,16 @@ export async function runGeneration(deps: GenerationDeps, companionId: string): 
     );
 
     /*
-     * ONLY THE PICTURE FAILED, if she was already handed over. The provider
-     * save throws from here — it is the step between her becoming usable and
-     * her photograph being asked for — and marking a companion her owner is
-     * talking to as "could not be created" would be both wrong and
-     * destructive.
+     * SHE IS ALREADY HERS, so nothing is undone. The provider save throws
+     * from after the handover — she is `ready`, her picture is downloaded and
+     * she may be mid-conversation — and marking that companion "could not be
+     * created" would be both wrong and destructive.
+     *
+     * What the failure actually costs is `providerCharacterId`, so she cannot
+     * be given further photographs. That is reported by `canAddPhotos` rather
+     * than written anywhere: the absence of the id IS the fact.
      */
-    if (isUsable) {
-      await markPortrait(db, companionId, 'failed').catch(() => {});
-      return;
-    }
+    if (isUsable) return;
 
     await fail(
       db,
