@@ -118,7 +118,10 @@ export {
 export {
   ECONOMY_ACTION_CATALOGUE,
   ECONOMY_ACTION_TYPES,
+  ECONOMY_ALLOWANCE_CATALOGUE,
   ECONOMY_ALLOWANCE_KEYS,
+  allowanceEntry,
+  allowanceZeroIsUnlimited,
   ECONOMY_REQUIRED_ALLOWANCE_KEYS,
   ECONOMY_OFFER_CATALOGUE,
   ECONOMY_OFFER_KEYS,
@@ -140,6 +143,7 @@ export {
   type AdminPlanVersion,
   type AdminRulesetVersion,
   type EconomyActionType,
+  type EconomyAllowanceEntry,
   type EconomyAllowanceKey,
   type EconomyConfigurationView,
   type EconomyDraftDiff,

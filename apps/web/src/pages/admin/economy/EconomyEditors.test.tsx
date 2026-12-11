@@ -20,7 +20,7 @@ import { configurationView, publishReview, testCatalogue } from '../../../admin/
 import PacksScreen, { PackDraftFields, packColumns, packSummary } from './PacksScreen';
 import PlansScreen, { PlanDraftFields, planColumns, planSummary } from './PlansScreen';
 import { ItemDetail } from './VersionedItemScreen';
-import RulesetScreen, { ActionCostsEditor, AllowancesEditor, RewardsEditor } from './RulesetScreen';
+import RulesetScreen, { ActionCostsEditor, AllowancesEditor, OffersEditor, RewardsEditor } from './RulesetScreen';
 import VersionsScreen, { ReviewPanel, VersionsTable } from './VersionsScreen';
 
 /**
@@ -186,11 +186,46 @@ describe('Credit packs', () => {
 });
 
 describe('the ruleset: action costs, allowances and rewards', () => {
-  it('offers to start a draft from the active ruleset, or an empty one', () => {
+  /*
+   * READING IS THE DEFAULT. With no draft open, every one of the four parts
+   * shows what is published rather than an invitation to start a draft: an
+   * operator checking what the site charges should not have to create an
+   * editable copy of the live ruleset to find out.
+   */
+  it('shows the published ruleset when nothing is drafted, without opening a draft', () => {
     const html = render(<RulesetScreen config={configurationView()} part="action-costs" reload={noop} onNotice={() => {}} />);
-    expect(html).toContain('No open ruleset draft.');
-    expect(html).toContain('Start a draft from v1');
+    expect(html).toContain('Published ruleset v1');
+    expect(html).toContain('This is what is live on the site now.');
+    expect(html).toContain('Edit — start a draft');
+    // The values, as values: no control, and nothing to save or discard.
+    expect(html).not.toContain('Save ruleset draft');
+    expect(html).not.toContain('aria-label="Credit cost 1"');
+    expect(html).not.toContain('Remove');
+  });
+
+  it.each(['allowances', 'offers', 'rewards'] as const)('reads the published ruleset on the %s screen too', (part) => {
+    const html = render(<RulesetScreen config={configurationView()} part={part} reload={noop} onNotice={() => {}} />);
+    expect(html).toContain('Published ruleset v1');
+    expect(html).toContain('Edit — start a draft');
+    expect(html).not.toContain('Save ruleset draft');
+  });
+
+  it('offers only an empty draft when nothing has ever been published', () => {
+    const config = configurationView();
+    config.rulesets = [];
+    const html = render(<RulesetScreen config={config} part="action-costs" reload={noop} onNotice={() => {}} />);
+    expect(html).toContain('Nothing has been published.');
     expect(html).toContain('Start an empty draft');
+  });
+
+  it('an open draft is still edited, not read', () => {
+    const config = configurationView();
+    const live = config.rulesets[0]!;
+    config.rulesets = [...config.rulesets, { ...live, id: 'ruleset-draft', version: 2, state: 'draft', effectiveFrom: null }];
+    const html = render(<RulesetScreen config={config} part="action-costs" reload={noop} onNotice={() => {}} />);
+    expect(html).toContain('Ruleset draft v2');
+    expect(html).toContain('Save ruleset draft');
+    expect(html).not.toContain('Edit — start a draft');
   });
 
   it('action costs: actions and tiers from the catalogue, the unit it states, a duration only where it has tiers', () => {
@@ -204,6 +239,62 @@ describe('the ruleset: action costs, allowances and rewards', () => {
     expect(html).toContain('no duration tiers');
     expect(html).toContain('aria-label="Max duration 2"');
     expect(html).not.toContain('aria-label="Max duration 1"');
+  });
+
+  /*
+   * The cap is the one allowance whose zero means the opposite of what it
+   * looks like, so it is the one that must never be configured by convention.
+   */
+  it('names every allowance in words, and offers Unlimited rather than a 0 to be guessed', () => {
+    const html = render(<AllowancesEditor allowances={emptyRulesetForm(testCatalogue).allowances} onChange={() => {}} />);
+    expect(html).toContain('Maximum characters per account');
+    expect(html).toContain('aria-label="Maximum characters per account: unlimited"');
+    // The key stays on screen, so a ruleset and this screen can be matched up.
+    expect(html).toContain('my_ai_max_companions');
+    // Only where zero is a limit of none does the tickbox appear.
+    expect(html).not.toContain('aria-label="Free messages per day: unlimited"');
+  });
+
+  it('a cap of 0 reads as Unlimited, and a blank one says plainly that nothing is capped', () => {
+    const set = { ...emptyRulesetForm(testCatalogue).allowances, my_ai_max_companions: '0' };
+    const unlimited = render(<AllowancesEditor allowances={set} onChange={() => {}} />);
+    expect(unlimited).toContain('checked=""');
+    expect(unlimited).toContain('No limit is applied.');
+
+    const blank = render(<AllowancesEditor allowances={emptyRulesetForm(testCatalogue).allowances} onChange={() => {}} />);
+    expect(blank).toContain('Not set — no limit is applied.');
+
+    const capped = render(<AllowancesEditor allowances={{ ...set, my_ai_max_companions: '5' }} onChange={() => {}} />);
+    expect(capped).toContain('In force: 5.');
+  });
+
+  it('reads allowances without a control when it is showing what is published', () => {
+    const html = render(
+      <AllowancesEditor allowances={{ ...emptyRulesetForm(testCatalogue).allowances, my_ai_max_companions: '0' }} onChange={() => {}} readOnly />,
+    );
+    expect(html).toContain('Maximum characters per account');
+    expect(html).toContain('Unlimited');
+    expect(html).not.toContain('<input');
+  });
+
+  it('reads offers and rewards without a control either', () => {
+    const offers = render(
+      <OffersEditor
+        rows={[{ offerKey: 'welcome_wardrobe', enabled: true, durationValue: '1', durationUnit: 'days', photoCount: '1', creditCost: '0', eligibility: 'all' }]}
+        catalogue={testCatalogue}
+        onChange={() => {}}
+        readOnly
+      />,
+    );
+    expect(offers).toContain('Running');
+    expect(offers).toContain('All customers');
+    expect(offers).toContain('An offer already granted keeps the terms it was granted on.');
+    expect(offers).not.toContain('<input');
+
+    const rewards = render(<RewardsEditor rows={[{ rewardKey: 'test_referral', credits: '3', perUserCap: '', enabled: true }]} onChange={() => {}} readOnly />);
+    expect(rewards).toContain('Once per user');
+    expect(rewards).not.toContain('<input');
+    expect(rewards).not.toContain('Add reward');
   });
 
   it('allowances: one field per catalogue allowance; rewards: blank cap reads as once', () => {

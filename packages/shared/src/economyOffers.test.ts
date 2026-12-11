@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   ECONOMY_ACTION_CATALOGUE,
+  ECONOMY_ALLOWANCE_CATALOGUE,
   ECONOMY_ALLOWANCE_KEYS,
+  allowanceEntry,
+  allowanceZeroIsUnlimited,
   ECONOMY_OFFER_CATALOGUE,
   ECONOMY_OFFER_ELIGIBILITIES,
   ECONOMY_OFFER_KEYS,
@@ -9,6 +12,38 @@ import {
   offerDurationFromMinutes,
   offerDurationToMinutes,
 } from './economy.js';
+
+describe('the allowance catalogue', () => {
+  it('names every allowance a ruleset may carry', () => {
+    // A key with no name would reach an operator as `my_ai_max_companions`.
+    for (const key of ECONOMY_ALLOWANCE_KEYS) {
+      expect(allowanceEntry(key).label).not.toBe(key);
+      expect(allowanceEntry(key).describes.length).toBeGreaterThan(0);
+    }
+    expect(Object.keys(ECONOMY_ALLOWANCE_CATALOGUE).sort()).toEqual([...ECONOMY_ALLOWANCE_KEYS].sort());
+  });
+
+  it('calls the companion cap what the product calls it', () => {
+    expect(allowanceEntry('my_ai_max_companions').label).toBe('Maximum characters per account');
+  });
+
+  /*
+   * The cap is the only allowance whose zero means "no limit" rather than
+   * "none at all". Declaring it is what lets the Admin screen offer Unlimited
+   * as a choice instead of expecting somebody to know the convention.
+   */
+  it('declares the one allowance whose zero means unlimited', () => {
+    expect(allowanceZeroIsUnlimited('my_ai_max_companions')).toBe(true);
+    for (const key of ECONOMY_ALLOWANCE_KEYS.filter((k) => k !== 'my_ai_max_companions')) {
+      expect(allowanceZeroIsUnlimited(key)).toBe(false);
+    }
+  });
+
+  it('shows a retired key as itself rather than dropping a value somebody is reading', () => {
+    expect(allowanceEntry('some_old_key').label).toBe('some_old_key');
+    expect(allowanceZeroIsUnlimited('some_old_key')).toBe(false);
+  });
+});
 
 describe('the offer catalogue', () => {
   it('holds the welcome wardrobe offer, and says which action it pays for', () => {

@@ -124,6 +124,74 @@ export const ECONOMY_ALLOWANCE_KEYS = [
 export type EconomyAllowanceKey = (typeof ECONOMY_ALLOWANCE_KEYS)[number];
 
 /**
+ * WHAT EACH ALLOWANCE IS CALLED, FOR PEOPLE.
+ *
+ * The keys above are column values and have to stay stable; nobody
+ * administering the site should have to read `my_ai_max_companions` and work
+ * out that it caps how many characters an account may build. So every key
+ * carries a label and a sentence, and the Admin screen shows those with the
+ * key underneath for anyone cross-referencing a ruleset.
+ *
+ * `satisfies Record<EconomyAllowanceKey, ...>` is the point of the type: add
+ * a key to the list above and this file stops compiling until it is named.
+ * A label that only exists in the console would be forgotten there.
+ *
+ * ── zeroMeans ───────────────────────────────────────────────────────────────
+ *
+ * Some allowances read a zero as "no limit" rather than "none allowed", which
+ * is the opposite of what the number looks like. Where that is so, it is
+ * declared here and the screen offers it as a NAMED choice rather than
+ * expecting somebody to know to type 0.
+ */
+export const ECONOMY_ALLOWANCE_CATALOGUE = {
+  free_first_conversation_messages: {
+    label: 'Free messages in a first conversation',
+    describes: 'How many messages a new customer may send a character before paying.',
+  },
+  free_daily_messages: {
+    label: 'Free messages per day',
+    describes: 'How many messages a free customer may send each day.',
+  },
+  signup_grant_credits: {
+    label: 'Credits granted at sign-up',
+    describes: 'What a new account starts with.',
+  },
+  grace_period_days: {
+    label: 'Grace period (days)',
+    describes: 'How long a lapsed subscription keeps its benefits.',
+  },
+  reward_monthly_cap_credits: {
+    label: 'Monthly reward cap (Credits)',
+    describes: 'The most one customer may earn from rewards in a month.',
+  },
+  my_ai_max_companions: {
+    label: 'Maximum characters per account',
+    describes: 'How many characters one account may build in My AI.',
+    zeroMeans: 'unlimited',
+  },
+} as const satisfies Record<EconomyAllowanceKey, { label: string; describes: string; zeroMeans?: 'unlimited' }>;
+
+export type EconomyAllowanceEntry = {
+  label: string;
+  describes: string;
+  zeroMeans?: 'unlimited';
+};
+
+/** The allowance's own name and sentence; never the bare key, in front of a person. */
+export function allowanceEntry(key: string): EconomyAllowanceEntry {
+  const entry = (ECONOMY_ALLOWANCE_CATALOGUE as Record<string, EconomyAllowanceEntry | undefined>)[key];
+  /*
+   * An unknown key is shown as itself rather than hidden. A ruleset published
+   * before a key was retired still carries it, and silently dropping a value
+   * somebody is looking at is worse than printing a key they can search for.
+   */
+  return entry ?? { label: key, describes: '' };
+}
+
+/** Whether this allowance reads 0 as "no limit". */
+export const allowanceZeroIsUnlimited = (key: string): boolean => allowanceEntry(key).zeroMeans === 'unlimited';
+
+/**
  * The allowances every published ruleset must define (PRD §8, §31).
  *
  * ── WHY THIS IS A SUBSET AND NOT SIMPLY ALL OF THEM ─────────────────────────
