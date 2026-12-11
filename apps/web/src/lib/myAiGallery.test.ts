@@ -151,3 +151,51 @@ describe('the photo-ready notice', () => {
     expect(page).toContain("aria-label=\"Dismiss\"");
   });
 });
+
+/*
+ * ── THE SCREEN THE ADVICE SENDS THEM TO ───────────────────────────────────
+ *
+ * The picker tells its customer the photograph takes a minute and to carry on
+ * chatting. Chat is therefore the screen most likely to be open when it
+ * lands, and for a while it was the one screen that never mentioned it: no
+ * poll, no pending state, no notice. These guard the fix.
+ */
+describe('a photograph being made while she is being talked to', () => {
+  const chat = () => read('../pages/MyAiChatPage.tsx');
+
+  it('asks after the photograph from the chat screen too', () => {
+    const page = chat();
+    expect(page).toContain('myAiApi.photos(id)');
+    // Her own portrait is not a row in `photos`; it lands on her record.
+    expect(page).toContain("companion.portraitStatus === 'pending'");
+  });
+
+  it('bounds the poll, so a forgotten tab cannot heat a phone', () => {
+    const page = chat();
+    expect(page).toContain('attempts < POLL_MAX_ATTEMPTS');
+    expect(page).toContain('window.clearTimeout(timer)');
+  });
+
+  it('announces only what landed while they were watching', () => {
+    const page = chat();
+    // The first load fills the gallery WITHOUT announcing it: a photograph
+    // finished before this screen opened is not news.
+    expect(page).toContain('setPhotos(gallery.photos);');
+    expect(page).toContain("photo.status === 'ready' && was.get(photo.id) === 'generating'");
+    expect(page).toContain('setArrived(landed)');
+  });
+
+  it('says a photograph is coming, without inventing a percentage', () => {
+    const page = chat();
+    expect(page).toContain('is being made');
+    // No bar, no share, no guess at how long is left.
+    expect(page).not.toMatch(/progress/i);
+    expect(page).not.toMatch(/\bETA\b|remaining|seconds left/i);
+  });
+
+  it('sends View to her gallery, which is where the photograph is', () => {
+    const page = chat();
+    expect(page).toContain('<PhotoReadyToast');
+    expect(page).toContain('navigate(`/my-ai/${id}`)');
+  });
+});
