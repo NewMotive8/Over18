@@ -798,22 +798,57 @@ export function formatCountdown(ms: number): string {
  * or an expiry that is not after the start. The caller omits the sentence
  * rather than printing "Available for 0 hours".
  */
-export function offerWindowLabel(expiresAt: string, grantedAfter: string): string | null {
+export function offerWindowMinutes(expiresAt: string, grantedAfter: string): number | null {
   const ends = Date.parse(expiresAt);
   const starts = Date.parse(grantedAfter);
   if (!Number.isFinite(ends) || !Number.isFinite(starts) || ends <= starts) return null;
 
   const minutes = (ends - starts) / 60_000;
   const hours = Math.round(minutes / 60);
-  if (hours >= 1 && Math.abs(minutes - hours * 60) <= 2) {
+  if (hours >= 1 && Math.abs(minutes - hours * 60) <= 2) return hours * 60;
+  // Under ten minutes, the lag is the only thing rounding could add, so it is
+  // cut rather than rounded up.
+  return minutes < 10 ? Math.max(1, Math.floor(minutes)) : Math.round(minutes / 5) * 5;
+}
+
+export function offerWindowLabel(expiresAt: string, grantedAfter: string): string | null {
+  const minutes = offerWindowMinutes(expiresAt, grantedAfter);
+  if (minutes === null) return null;
+  if (minutes % 60 === 0) {
+    const hours = minutes / 60;
     // Whole days read as days: "72 hours" is a number somebody has to divide.
     if (hours >= 48 && hours % 24 === 0) return `${hours / 24} days`;
     return `${hours} ${hours === 1 ? 'hour' : 'hours'}`;
   }
-  // Under ten minutes, the lag is the only thing rounding could add, so it is
-  // cut rather than rounded up.
-  const mins = minutes < 10 ? Math.max(1, Math.floor(minutes)) : Math.round(minutes / 5) * 5;
-  return `${mins} ${mins === 1 ? 'minute' : 'minutes'}`;
+  return `${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`;
+}
+
+/**
+ * HOW LONG IS LEFT, AND NEVER MORE THAN THE WINDOW IT BELONGS TO.
+ *
+ * `msUntil` alone can read a few seconds OVER the configured duration, and it
+ * is not a rounding artefact -- it is the grant lag, every time. Her row is
+ * inserted, the provider takes some seconds to save her, and the offer is
+ * stamped THEN: `expiresAt - createdAt` is the configured window plus that
+ * lag. `offerWindowMinutes` snaps the lag out of the sentence ("Available for
+ * 30 minutes"); without the same treatment the clock beside it would count
+ * down from `00:30:39`, and a screen that states a duration and then exceeds
+ * it is one the customer is right not to believe.
+ *
+ * So the remaining time is capped at the window it was granted for. The cap
+ * can only ever bite in the window's first seconds -- after that the honest
+ * number is below it anyway -- and it cannot extend anything: `Math.min` only
+ * ever takes time away. Zero still means expired, by the server's clock.
+ */
+export function offerTimeLeft(
+  expiresAt: string,
+  grantedAfter: string,
+  clock: ServerClock,
+  nowMs: number = Date.now(),
+): number {
+  const left = msUntil(expiresAt, clock, nowMs);
+  const minutes = offerWindowMinutes(expiresAt, grantedAfter);
+  return minutes === null ? left : Math.min(left, minutes * 60_000);
 }
 
 /**

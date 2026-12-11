@@ -161,6 +161,15 @@ export default function MyAiCompanionPage() {
 
   const load = useCallback(async () => {
     const [her, gallery] = await Promise.all([myAiApi.get(id), myAiApi.photos(id)]);
+    /*
+     * THIS GUARD IS LOAD-BEARING FOR THE SLOT BELOW, not just for setState.
+     *
+     * A poll can resolve after the customer has walked to the chat. By then
+     * the shell's watcher owns the announcement, and a dead page that went on
+     * to release the slot would take it away from the only thing still
+     * watching -- the photograph would land in the silence this was built to
+     * end. So nothing after this line runs for a page that is gone.
+     */
     if (!live.current) return;
     setCompanion(her.companion);
     if (her.serverTime) setClock(serverClockFrom(her.serverTime));

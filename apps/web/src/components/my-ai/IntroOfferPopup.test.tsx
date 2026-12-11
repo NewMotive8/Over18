@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MY_AI_INTRO_OUTFITS, outfitLabel, type MyAiCompanion } from '@over18/shared';
 import IntroOfferPopup from './IntroOfferPopup';
 
@@ -19,8 +19,19 @@ import IntroOfferPopup from './IntroOfferPopup';
 
 const HOUR = 3_600_000;
 
+/**
+ * HOW A REAL COMPANION IS SHAPED, LAG AND ALL.
+ *
+ * Her row is inserted, the provider takes some seconds to save her, and the
+ * offer is stamped THEN -- so `expiresAt` is `createdAt` plus the configured
+ * window plus that lag, and the sheet is never seen before the stamp. 90
+ * seconds old puts the viewer a realistic way INTO the window rather than
+ * before the start of it.
+ */
+const GRANT_LAG_MS = 41_000;
+
 const her = (over: Partial<MyAiCompanion> = {}): MyAiCompanion => {
-  const madeAt = new Date(Date.now() - 20_000);
+  const madeAt = new Date(Date.now() - 90_000);
   return {
     id: 'c1',
     name: 'Sophia',
@@ -35,7 +46,11 @@ const her = (over: Partial<MyAiCompanion> = {}): MyAiCompanion => {
      * 24-hour window measures a little over 24 hours from her row's creation.
      * Carried here deliberately: the sentence must still read "24 hours".
      */
-    offer: { expiresAt: new Date(madeAt.getTime() + 24 * HOUR + 41_000).toISOString(), photosRemaining: 1, creditCost: 0 },
+    offer: {
+      expiresAt: new Date(madeAt.getTime() + 24 * HOUR + GRANT_LAG_MS).toISOString(),
+      photosRemaining: 1,
+      creditCost: 0,
+    },
     photoCredits: 12,
     createdAt: madeAt.toISOString(),
     ...over,
@@ -97,7 +112,7 @@ describe('what the sheet promises while her welcome offer is open', () => {
         her({
           offer: {
             ...shorter.offer!,
-            expiresAt: new Date(madeAt + 6 * HOUR + 41_000).toISOString(),
+            expiresAt: new Date(madeAt + 6 * HOUR + GRANT_LAG_MS).toISOString(),
           },
         }),
       ),
@@ -108,6 +123,67 @@ describe('what the sheet promises while her welcome offer is open', () => {
     const html = sheet(her());
     expect(html).toContain('role="timer"');
     expect(html).toContain('left');
+  });
+});
+
+/**
+ * ── THE CLOCK MAY NEVER OUTRUN THE SENTENCE BESIDE IT ───────────────────────
+ *
+ * The sheet states the duration AND counts it down in the same breath, so a
+ * clock reading more than the stated window contradicts the screen it is on.
+ * The grant lag makes that reachable: `expiresAt - createdAt` is always the
+ * configured window plus the seconds the provider took to save her, the
+ * sentence snaps those seconds away, and the clock would not.
+ *
+ * Time is frozen at the worst instant there is -- the moment her row was
+ * inserted, before the offer was even stamped.
+ */
+describe('the countdown never exceeds the configured window', () => {
+  afterEach(() => vi.useRealTimers());
+
+  const atWorstInstant = (windowHours: number) => {
+    const madeAt = new Date('2026-12-11T09:00:00.000Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(madeAt);
+    return sheet(
+      her({
+        createdAt: madeAt.toISOString(),
+        offer: {
+          expiresAt: new Date(
+            madeAt.getTime() + windowHours * HOUR + GRANT_LAG_MS,
+          ).toISOString(),
+          photosRemaining: 1,
+          creditCost: 0,
+        },
+      }),
+    );
+  };
+
+  it('caps a 24-hour offer at 24:00:00, never 24:00:41', () => {
+    const html = atWorstInstant(24);
+    expect(html).toContain('Available for 24 hours');
+    expect(html).toContain('24:00:00');
+    expect(html).not.toMatch(/24:00:[0-5][1-9]/);
+  });
+
+  it('caps a 6-hour offer at 06:00:00', () => {
+    const html = atWorstInstant(6);
+    expect(html).toContain('Available for 6 hours');
+    expect(html).toContain('06:00:00');
+  });
+
+  it('agrees with the words, whatever the window is', () => {
+    for (const hours of [1, 6, 12, 24, 48]) {
+      const html = atWorstInstant(hours);
+      const stated = html.match(/Available for ([^<]+)</)![1]!;
+      const clock = html.match(/(\d\d):(\d\d):(\d\d)/)!;
+      const shownMinutes = Number(clock[1]) * 60 + Number(clock[2]) + Number(clock[3]) / 60;
+      const statedMinutes = stated.includes('day')
+        ? parseInt(stated, 10) * 1_440
+        : parseInt(stated, 10) * 60;
+      expect(shownMinutes).toBeLessThanOrEqual(statedMinutes);
+      vi.useRealTimers();
+    }
   });
 });
 

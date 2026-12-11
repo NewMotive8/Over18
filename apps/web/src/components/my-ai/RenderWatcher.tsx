@@ -95,9 +95,22 @@ export default function RenderWatcher() {
       } catch {
         // A blip between polls is not a failure; the attempt cap ends it.
       }
-      if (attempts < POLL_MAX_ATTEMPTS && !cancelled) {
+      if (cancelled) return;
+      if (attempts < POLL_MAX_ATTEMPTS) {
         timer = window.setTimeout(tick, POLL_INTERVAL_MS);
+        return;
       }
+      /*
+       * GIVING UP HAS TO RELEASE THE SLOT, or the cap does not bind.
+       *
+       * `attempts` is local to this effect, and the effect restarts on every
+       * navigation -- so a render stuck at the provider would be picked up
+       * again, from zero, by the next screen the customer opened, and the
+       * tab would poll for the rest of its life. Six minutes is already
+       * seven times a measured render; past that the slot goes, and her own
+       * page is where the photograph is found.
+       */
+      stopWatchingRender(watched.companionId);
     };
 
     timer = window.setTimeout(tick, POLL_INTERVAL_MS);

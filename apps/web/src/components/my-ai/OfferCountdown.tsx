@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { formatCountdown, msUntil, type ServerClock } from '@over18/shared';
+import { formatCountdown, offerTimeLeft, type ServerClock } from '@over18/shared';
 
 /**
  * THE FREE WARDROBE PHOTO, COUNTING DOWN ON HER PICTURE.
@@ -28,6 +28,16 @@ import { formatCountdown, msUntil, type ServerClock } from '@over18/shared';
 export interface OfferCountdownProps {
   /** The ISO instant the offer closes, as the server stated it. */
   expiresAt: string;
+  /**
+   * When she was made -- the other end of the window.
+   *
+   * Needed so the clock can be capped at the duration an operator configured.
+   * The offer is stamped when the provider finishes saving her, a little after
+   * her row is inserted, so `expiresAt - createdAt` is the configured window
+   * plus that lag; left alone, a 24-hour offer counts down from 24:00:41.
+   * See `offerTimeLeft`.
+   */
+  grantedAfter: string;
   /** The offset between this device's clock and the server's. */
   clock: ServerClock;
   /**
@@ -57,18 +67,19 @@ export interface OfferCountdownProps {
 
 export default function OfferCountdown({
   expiresAt,
+  grantedAfter,
   clock,
   credits = 0,
   photosRemaining = 1,
   onExpired,
   compact = false,
 }: OfferCountdownProps) {
-  const [remaining, setRemaining] = useState(() => msUntil(expiresAt, clock));
+  const [remaining, setRemaining] = useState(() => offerTimeLeft(expiresAt, grantedAfter, clock));
 
   useEffect(() => {
     // Re-seeded on every change of deadline or clock, so a fresh list response
     // corrects any drift that built up between ticks.
-    setRemaining(msUntil(expiresAt, clock));
+    setRemaining(offerTimeLeft(expiresAt, grantedAfter, clock));
 
     /*
      * A WHOLE SECOND, not a smoother interval. The display has no field
@@ -76,7 +87,7 @@ export default function OfferCountdown({
      * on a long window this ticks for 24 hours in a visible tab.
      */
     const id = window.setInterval(() => {
-      const left = msUntil(expiresAt, clock);
+      const left = offerTimeLeft(expiresAt, grantedAfter, clock);
       setRemaining(left);
       if (left <= 0) {
         window.clearInterval(id);
@@ -88,7 +99,7 @@ export default function OfferCountdown({
     // the callback each render would otherwise restart the interval every
     // render, and the timer would never complete a second.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [expiresAt, clock.skewMs]);
+  }, [expiresAt, grantedAfter, clock.skewMs]);
 
   if (remaining <= 0) return null;
 

@@ -4,7 +4,7 @@ import {
   MY_AI_INTRO_OUTFITS,
   MY_AI_OUTFITS,
   formatCountdown,
-  msUntil,
+  offerTimeLeft,
   offerWindowLabel,
 } from '@over18/shared';
 import type { MyAiCompanion, ServerClock } from '@over18/shared';
@@ -111,6 +111,11 @@ export default function IntroOfferPopup({
    * the same one `OfferCountdown` follows -- the deadline is the server's
    * instant, the remaining time is measured against the server's clock, and
    * nothing here remembers a start time.
+   *
+   * Read through `offerTimeLeft`, which caps it at the window she was granted
+   * for. This screen states the duration AND counts it down in the same
+   * breath, so the two have to agree: "Available for 30 minutes" over a clock
+   * reading 00:30:39 is the grant lag leaking onto the glass.
    */
   clock: ServerClock | null;
   /** Spendable Credits, or null while unknown. Only matters off-offer. */
@@ -142,8 +147,9 @@ export default function IntroOfferPopup({
   const restoreTo = useRef<Element | null>(null);
 
   const deadline = companion.offer?.expiresAt ?? null;
+  const madeAt = companion.createdAt;
   const [msLeft, setMsLeft] = useState<number | null>(() =>
-    deadline && clock ? msUntil(deadline, clock) : null,
+    deadline && clock ? offerTimeLeft(deadline, madeAt, clock) : null,
   );
 
   useEffect(() => {
@@ -153,14 +159,14 @@ export default function IntroOfferPopup({
     }
     // Re-seeded on every change of deadline or clock, so a fresh response
     // corrects any drift that built up between ticks.
-    setMsLeft(msUntil(deadline, clock));
+    setMsLeft(offerTimeLeft(deadline, madeAt, clock));
     const id = window.setInterval(() => {
-      const left = msUntil(deadline, clock);
+      const left = offerTimeLeft(deadline, madeAt, clock);
       setMsLeft(left);
       if (left <= 0) window.clearInterval(id);
     }, 1000);
     return () => window.clearInterval(id);
-  }, [deadline, clock]);
+  }, [deadline, madeAt, clock]);
 
   useEffect(() => {
     restoreTo.current = document.activeElement;

@@ -653,6 +653,8 @@ export {
   msUntil,
   formatCountdown,
   offerWindowLabel,
+  offerWindowMinutes,
+  offerTimeLeft,
   offerOpen,
   myAiDraftProblems,
   myAiPhotoProblems,

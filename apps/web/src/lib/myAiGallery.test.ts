@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   MY_AI_INTRO_OUTFITS,
   MY_AI_OUTFITS,
+  msUntil,
+  offerTimeLeft,
   offerWindowLabel,
   outfitLabel,
   outfitSetting,
@@ -187,7 +189,7 @@ describe('the invitation', () => {
    */
   it('runs the countdown off the server clock on its own tick', () => {
     const page = intro();
-    expect(page).toContain('msUntil(deadline, clock)');
+    expect(page).toContain('offerTimeLeft(deadline, madeAt, clock)');
     expect(page).toContain('window.setInterval');
     expect(page).not.toContain('msLeft: number | null;');
   });
@@ -420,5 +422,129 @@ describe('a render that outlives the screen that started it', () => {
     expect(failed).toBeLessThan(ready);
     expect(watcher.slice(failed, ready)).toContain('stopWatchingRender');
     expect(watcher.slice(failed, ready)).not.toContain('setLanded');
+  });
+});
+
+describe('the countdown is capped at the window it belongs to', () => {
+  /*
+   * `expiresAt - createdAt` is always the configured window PLUS the seconds
+   * the provider took to save her, because the offer is stamped at the save.
+   * The sentence snaps those seconds away; the clock has to as well, or a
+   * screen states 24 hours and then counts down from more than 24 hours.
+   */
+  const made = '2026-12-11T09:00:00.000Z';
+  const madeMs = Date.parse(made);
+  const LAG = 41_000;
+  const noSkew = { skewMs: 0 };
+  const expiry = (minutes: number) => new Date(madeMs + minutes * 60_000 + LAG).toISOString();
+
+  it('never reports more than the configured duration, at the worst instant there is', () => {
+    // Read at the very moment her row was inserted: before the stamp, even.
+    expect(offerTimeLeft(expiry(1_440), made, noSkew, madeMs)).toBe(1_440 * 60_000);
+    expect(offerTimeLeft(expiry(360), made, noSkew, madeMs)).toBe(360 * 60_000);
+    expect(offerTimeLeft(expiry(30), made, noSkew, madeMs)).toBe(30 * 60_000);
+    // Uncapped, every one of those would have been the window plus 41 seconds.
+    expect(msUntil(expiry(1_440), noSkew, madeMs)).toBe(1_440 * 60_000 + LAG);
+  });
+
+  it('only ever takes time away -- it cannot extend an offer', () => {
+    const halfway = madeMs + 12 * 3_600_000;
+    expect(offerTimeLeft(expiry(1_440), made, noSkew, halfway)).toBe(
+      msUntil(expiry(1_440), noSkew, halfway),
+    );
+  });
+
+  it('still reaches zero exactly when the server says the offer is over', () => {
+    const ends = madeMs + 1_440 * 60_000 + LAG;
+    expect(offerTimeLeft(expiry(1_440), made, noSkew, ends)).toBe(0);
+    expect(offerTimeLeft(expiry(1_440), made, noSkew, ends + 60_000)).toBe(0);
+  });
+
+  it('falls back to the plain remaining time when the window is unreadable', () => {
+    const at = madeMs + 1_000;
+    expect(offerTimeLeft(expiry(1_440), 'not a date', noSkew, at)).toBe(
+      msUntil(expiry(1_440), noSkew, at),
+    );
+  });
+
+  it('is what both surfaces that show a clock actually use', () => {
+    const intro = read('../components/my-ai/IntroOfferPopup.tsx');
+    const tile = read('../components/my-ai/OfferCountdown.tsx');
+    expect(intro).toContain('offerTimeLeft(deadline, madeAt, clock)');
+    expect(intro).not.toContain('msUntil(deadline, clock)');
+    expect(tile).toContain('offerTimeLeft(expiresAt, grantedAfter, clock)');
+    expect(tile).not.toContain('msUntil(expiresAt, clock)');
+    expect(read('../components/my-ai/CompanionTile.tsx')).toContain(
+      'grantedAfter={companion.createdAt}',
+    );
+  });
+});
+
+describe('the shell watcher and her page never both announce', () => {
+  const watcher = () => read('../components/my-ai/RenderWatcher.tsx');
+  const page = () => read('../pages/MyAiCompanionPage.tsx');
+
+  /**
+   * NOTHING ELSE IN THE CUSTOMER APP POLLS THE NETWORK.
+   *
+   * Her chat loads once and sends synchronously -- the reply comes back on the
+   * POST, which is why that screen has no poll to collide with. Her own page
+   * and this watcher are the only two, and they are mutually exclusive by
+   * route. If a third ever appears, this test is where the question gets asked
+   * again.
+   */
+  it('leaves the chat the only screen it polls on, because the chat polls nothing', () => {
+    const chat = read('../pages/MyAiChatPage.tsx');
+    expect(chat).not.toContain('setInterval');
+    expect(chat).not.toContain('setTimeout');
+  });
+
+  it('hands the announcement to whichever of the two is actually on screen', () => {
+    // The watcher stands down on her page...
+    expect(watcher()).toContain('if (watched === null || onHerPage) return;');
+    // ...and her page releases the slot once it has seen the render settle.
+    expect(page()).toContain('stopWatchingRender(id)');
+  });
+
+  /**
+   * THE HAND-OVER RACE, in both directions.
+   *
+   * Walking to the chat as the photograph lands: the page's poll resolves
+   * after it has unmounted, and must NOT release the slot the watcher now
+   * owns -- or nothing announces at all.
+   *
+   * Walking back as it lands: the watcher's poll resolves after it has stood
+   * down, and must NOT announce -- or it announces over the page's own notice.
+   */
+  it('drops the answer to a poll that outlived its screen, on both sides', () => {
+    // The page: every line that touches the slot is after the liveness guard.
+    const file = page();
+    const guard = file.indexOf('if (!live.current) return;');
+    expect(guard).toBeGreaterThan(0);
+    expect(file.indexOf('stopWatchingRender(id)')).toBeGreaterThan(guard);
+    // The watcher: a cancelled effect neither announces nor reschedules.
+    expect(watcher()).toContain('if (cancelled) return;');
+    expect(watcher()).toContain('cancelled = true;');
+  });
+
+  /**
+   * `attempts` is local to the effect and the effect restarts on every
+   * navigation, so without releasing the slot a render stuck at the provider
+   * would be picked up again, from zero, by every screen the customer opened.
+   */
+  it('gives up for good rather than once per screen', () => {
+    const file = watcher();
+    const cap = file.indexOf('attempts < POLL_MAX_ATTEMPTS');
+    expect(file.slice(cap)).toContain('stopWatchingRender(watched.companionId)');
+  });
+
+  it('keeps one slot, so a second render cannot be forgotten behind a first', () => {
+    // The server refuses a second render per account anyway (409), so one
+    // slot is the shape of the thing rather than a simplification.
+    const store = read('./myAiRender.ts');
+    expect(store).toContain('let current: WatchedRender | null | undefined;');
+    expect(store).toContain('export function stopWatchingRender(companionId?: string)');
+    // Releasing names the companion, so one page cannot cancel another's render.
+    expect(store).toContain('if (companionId !== undefined && watched.companionId !== companionId) return;');
   });
 });
