@@ -582,6 +582,17 @@ describe('rulesets: action costs, allowances and rewards', () => {
       `INSERT INTO economy_ruleset_rewards (ruleset_id, reward_key, credits, per_user_cap) VALUES ($1, 'first_chat', 5, NULL)`,
       [rs.id],
     );
+    /*
+     * The FOURTH child table. Added to this fixture late, because the table
+     * itself arrived late (0066) and everything that tests the others simply
+     * did not know about it -- which is exactly how it ended up as the one
+     * child whose published rows were still editable.
+     */
+    await q(
+      `INSERT INTO economy_ruleset_offers (ruleset_id, offer_key, duration_minutes, photo_count, credit_cost)
+       VALUES ($1, 'welcome_wardrobe', 1440, 1, 0)`,
+      [rs.id],
+    );
     return rs;
   }
 
@@ -677,7 +688,7 @@ describe('rulesets: action costs, allowances and rewards', () => {
     await expect(rulesetDraft(2)).resolves.toBeDefined();
   });
 
-  it('freezes every cost, allowance and reward once the ruleset is published', async () => {
+  it('freezes every cost, allowance, reward and offer once the ruleset is published', async () => {
     const rs = await fullDraft();
     await publish('economy_rulesets', rs.id);
     const frozen: string[] = [
@@ -689,6 +700,16 @@ describe('rulesets: action costs, allowances and rewards', () => {
       `INSERT INTO economy_ruleset_allowances (ruleset_id, key, value) VALUES ($1, 'extra_key', 1)`,
       `UPDATE economy_ruleset_rewards SET credits = 999 WHERE ruleset_id = $1`,
       `DELETE FROM economy_ruleset_rewards WHERE ruleset_id = $1`,
+      /*
+       * PROMOTIONAL TERMS, which were the ones that mattered most and the
+       * ones left unguarded until 0069. A customer's grant records only
+       * `offer_ruleset_version`, with no foreign key, so the audit trail is
+       * worth exactly as much as the immutability of the row it points at.
+       */
+      `UPDATE economy_ruleset_offers SET duration_minutes = 5 WHERE ruleset_id = $1`,
+      `UPDATE economy_ruleset_offers SET credit_cost = 999 WHERE ruleset_id = $1`,
+      `DELETE FROM economy_ruleset_offers WHERE ruleset_id = $1`,
+      `INSERT INTO economy_ruleset_offers (ruleset_id, offer_key, duration_minutes, photo_count, credit_cost) VALUES ($1, 'sneaked_in', 60, 1, 0)`,
     ];
     for (const sql of frozen) await expect(q(sql, [rs.id])).rejects.toThrow(/frozen/);
     await expect(q('DELETE FROM economy_rulesets WHERE id = $1', [rs.id])).rejects.toThrow(/only drafts can/);
@@ -708,7 +729,14 @@ describe('rulesets: action costs, allowances and rewards', () => {
   it('deletes a draft ruleset together with its rows', async () => {
     const rs = await fullDraft();
     await q('DELETE FROM economy_rulesets WHERE id = $1', [rs.id]);
-    for (const table of ['economy_ruleset_action_costs', 'economy_ruleset_allowances', 'economy_ruleset_rewards']) {
+    // Offers included: a draft's children all go, and the new trigger must not
+    // stand in the way of a draft being deleted.
+    for (const table of [
+      'economy_ruleset_action_costs',
+      'economy_ruleset_allowances',
+      'economy_ruleset_rewards',
+      'economy_ruleset_offers',
+    ]) {
       expect((await q(`SELECT 1 FROM ${table}`)).rowCount).toBe(0);
     }
   });
