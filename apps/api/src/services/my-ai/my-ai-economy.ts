@@ -104,7 +104,13 @@ export interface MyAiEconomy {
  * photograph from one version and its offer from another.
  */
 export async function readMyAiEconomy(
-  db: Db,
+  /*
+   * Only reads, so it takes anything that can run one -- a connection or a
+   * transaction. The callers that price a photograph now do so INSIDE the
+   * slot's transaction, and a parameter typed `Db` would shut them out of
+   * their own reads.
+   */
+  db: Pick<Db, 'select' | 'selectDistinctOn' | 'execute'>,
   commerce: Pick<CommerceEnv, 'enabled'>,
 ): Promise<MyAiEconomy> {
   if (!commerce.enabled) {

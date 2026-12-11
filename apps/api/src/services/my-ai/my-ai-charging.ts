@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq, isNotNull, sql } from 'drizzle-orm';
-import type { Db } from '../../db/client.js';
+import type { Db, Queryable } from '../../db/client.js';
 import type { CommerceEnv } from '../../env.js';
 import { userCompanionPhotos, userCompanions } from '../../db/schema.js';
 import {
@@ -110,7 +110,7 @@ export type PhotoChargeOutcome =
  * having none.
  */
 export async function chargePhoto(
-  db: Db,
+  db: Queryable,
   commerce: Pick<CommerceEnv, 'enabled'>,
   input: {
     userId: string;
@@ -280,7 +280,7 @@ export async function releasePhotoCharge(
  * all of which lead to the ordinary price, and none of which is an error.
  */
 async function claimOfferPhoto(
-  db: Db,
+  db: Queryable,
   companionId: string,
 ): Promise<{ offerKey: string; rulesetVersion: number; credits: number } | null> {
   const [claimed] = await db
@@ -321,7 +321,7 @@ async function claimOfferPhoto(
  * grant, so a returned photograph cannot appear on a companion whose offer
  * columns were cleared.
  */
-async function returnOfferPhoto(db: Db, companionId: string): Promise<void> {
+async function returnOfferPhoto(db: Queryable, companionId: string): Promise<void> {
   await db
     .update(userCompanions)
     .set({
@@ -360,7 +360,7 @@ async function returnClaimedPhoto(db: Db, photoId: string): Promise<void> {
 
 /** Charge for building a companion. Only called when an operator priced it. */
 export async function chargeCompanionCreation(
-  db: Db,
+  db: Queryable,
   commerce: Pick<CommerceEnv, 'enabled'>,
   userId: string,
   requestId?: string | null,

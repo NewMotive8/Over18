@@ -144,7 +144,7 @@ describe('the free-photo countdown', () => {
       offer:
         expiresAt === null
           ? null
-          : { expiresAt, durationMinutes: 1440, photosRemaining, creditCost: 0 },
+          : { expiresAt, durationMinutes: 1_440, photosRemaining, creditCost: 0 },
     });
 
     it('is on while there is time, and off the moment there is not', () => {

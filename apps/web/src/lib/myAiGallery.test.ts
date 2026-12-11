@@ -1,7 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { MY_AI_INTRO_OUTFITS, MY_AI_OUTFITS, outfitLabel, outfitSetting } from '@over18/shared';
+import {
+  MY_AI_INTRO_OUTFITS,
+  MY_AI_OUTFITS,
+  msUntil,
+  outfitLabel,
+  outfitSetting,
+} from '@over18/shared';
 import { galleryOrder } from '../components/my-ai/PhotoGrid';
+import { landedPhoto } from './myAiRender';
 import type { MyAiPhoto } from '@over18/shared';
 
 /**
@@ -151,6 +158,56 @@ describe('the invitation', () => {
   it('explains that a gallery exists, which is the other half of its job', () => {
     expect(intro()).toContain('All photos are saved automatically');
   });
+
+  /**
+   * THE OUTFIT THE BUTTON SENDS IS THE ONE ON SCREEN.
+   *
+   * It used to send `MY_AI_INTRO_OUTFITS[0]` whatever had been tapped, so
+   * picking "Summer dress" and pressing the button spent her one free
+   * photograph on a bikini. A tile selects; the button acts on the selection.
+   */
+  it('acts on the outfit that is selected, not on the first one', () => {
+    const page = intro();
+    expect(page).toContain('await onPick(selected)');
+    expect(page).toContain('onClick={() => setSelected(o.id)}');
+    expect(page).not.toContain('onPick(MY_AI_INTRO_OUTFITS[0])');
+  });
+
+  it('marks the selected tile for a reader, not only for a screen reader', () => {
+    const page = intro();
+    expect(page).toContain('aria-checked={picked}');
+    // A ring alone is a colour cue; the tick survives a colour-blind reader.
+    expect(page).toContain('<CheckIcon');
+  });
+
+  /**
+   * It interrupts on purpose -- that is what "capture the moment" means -- so
+   * every way back out of it has to be free and obvious.
+   */
+  it('interrupts as a sheet, and every way out of it costs nothing', () => {
+    const page = intro();
+    expect(page).toContain('fixed inset-0');
+    expect(page).toContain("event.key === 'Escape'");
+    expect(page).toContain('onDismiss');
+    expect(page).not.toContain('redeem');
+  });
+
+  it('scrolls rather than hiding its own buttons on a short phone', () => {
+    const page = intro();
+    expect(page).toContain('max-h-[92dvh]');
+    expect(page).toContain('overflow-y-auto');
+  });
+
+  /**
+   * The old `msLeft` prop was only as live as the page's last render, so the
+   * clock in the sheet sat frozen at whatever it was when it opened.
+   */
+  it('runs the countdown off the server clock on its own tick', () => {
+    const page = intro();
+    expect(page).toContain('msUntil(deadline, clock)');
+    expect(page).toContain('window.setInterval');
+    expect(page).not.toContain('msLeft: number | null;');
+  });
 });
 
 describe('the photo-ready notice', () => {
@@ -199,7 +256,10 @@ describe('a photograph being made while she is being talked to', () => {
     // The first load fills the gallery WITHOUT announcing it: a photograph
     // finished before this screen opened is not news.
     expect(page).toContain('setPhotos(gallery.photos);');
-    expect(page).toContain("photo.status === 'ready' && was.get(photo.id) === 'generating'");
+    // The comparison that decides it is `landedPhoto`, shared with her page
+    // and the shell's watcher -- see "the same photograph is never announced
+    // twice", which exercises the rule rather than reading it.
+    expect(page).toContain('landedPhoto(before, gallery.photos)');
     expect(page).toContain('setArrived(landed)');
   });
 
@@ -218,35 +278,54 @@ describe('a photograph being made while she is being talked to', () => {
   });
 });
 
-/*
- * ── TOLD ONCE, NOT ONCE A POLL ────────────────────────────────────────────
- *
- * Both screens that announce a photograph poll every three seconds. The thing
- * that stops a toast every three seconds is that the comparison needs the
- * PREVIOUS status to have been 'generating' -- once it reads 'ready' on both
- * sides it can never match again. These hold that shape on both screens,
- * because it is the kind of condition somebody simplifies into a bug.
- */
 describe('the same photograph is never announced twice', () => {
+  /*
+   * THREE SCREENS CAN ANNOUNCE A PHOTOGRAPH NOW: her own page, her chat, and
+   * the shell's watcher for everywhere else. Three implementations of "it
+   * landed" would be three chances to disagree, so there is one -- and these
+   * exercise it rather than reading it.
+   *
+   * What stops a toast every three seconds is that the comparison needs the
+   * PREVIOUS status to have been 'generating': once it reads 'ready' on both
+   * sides it can never match again. That is the kind of condition somebody
+   * simplifies into a bug.
+   */
+  const ready = (id: string) => photo({ id, status: 'ready' });
+  const making = (id: string) => photo({ id, status: 'generating' });
+
+  it('announces a landing only against what was on screen before it', () => {
+    expect(landedPhoto([making('a')], [ready('a')])?.id).toBe('a');
+    // Ready on both sides: announced a poll ago, never again.
+    expect(landedPhoto([ready('a')], [ready('a')])).toBeNull();
+    // A new row arrives `generating`, so an arrival is not a landing.
+    expect(landedPhoto([], [making('b')])).toBeNull();
+  });
+
+  it('says nothing about a photograph that was already finished', () => {
+    // The first load has nothing to compare against and must not announce.
+    expect(landedPhoto(null, [ready('a'), ready('b')])).toBeNull();
+  });
+
+  it('announces at most one photograph per poll', () => {
+    // `find`, not `filter`: two landing together is one notice, not two.
+    const landed = landedPhoto([making('a'), making('b')], [ready('a'), ready('b')]);
+    expect(landed).not.toBeNull();
+    expect(Array.isArray(landed)).toBe(false);
+  });
+
   const screens = [
     ['her own page', '../pages/MyAiCompanionPage.tsx'],
     ['the chat screen', '../pages/MyAiChatPage.tsx'],
   ] as const;
 
   for (const [where, file] of screens) {
-    it(`announces a landing only against what was on screen before it, on ${where}`, () => {
+    it(`uses that one rule rather than its own, on ${where}`, () => {
       const page = read(file);
-      expect(page).toMatch(/was\.get\(\w+\.id\) === 'generating'/);
-      // A photograph is announced only from inside the comparison, never from
-      // a bare "it is ready" test.
+      expect(page).toContain('landedPhoto(before, gallery.photos)');
+      // No second implementation of the comparison anywhere.
+      expect(page).not.toMatch(/was\.get\(\w+\.id\) === 'generating'/);
+      // And never a bare "it is ready" test, which would fire every poll.
       expect(page).not.toMatch(/if \(\w+\.status === 'ready'\) set[A-Za-z]*rrived/);
-    });
-
-    it(`announces at most one photograph per poll, on ${where}`, () => {
-      const page = read(file);
-      // `find`, not `filter`: two landing together is one notice, not two.
-      expect(page).toMatch(/const landed = \w+\.photos\.find\(/);
-      expect(page).not.toContain('photos.filter((photo) => photo.status === \'ready\'');
     });
 
     it(`holds one announcement at a time, on ${where}`, () => {
@@ -256,10 +335,351 @@ describe('the same photograph is never announced twice', () => {
       expect(page).toMatch(/const \[arrived, setArrived\] = useState<MyAiPhoto \| null>\(null\)/);
     });
 
-    it(`says nothing about a photograph that was already finished, on ${where}`, () => {
+    it(`releases the watcher's slot once it has told them, on ${where}`, () => {
+      /*
+       * Standing down is only half of it. A photograph announced here would
+       * be announced AGAIN the moment the customer wandered to a screen the
+       * watcher covers, because the watcher would pick the slot up and find a
+       * photograph that is ready. Whoever announces it releases it.
+       */
       const page = read(file);
-      // The first load has nothing to compare against and must not announce.
-      expect(page).toContain('if (before) {');
+      expect(page).toContain('const watching = watchedRender();');
+      expect(page).toContain("mine.status !== 'generating'");
+      expect(page).toContain('stopWatchingRender(id)');
     });
   }
 });
+
+describe('the invitation renders, rather than passing somebody on', () => {
+  const intro = () => read('../components/my-ai/IntroOfferPopup.tsx');
+  const page = () => read('../pages/MyAiCompanionPage.tsx');
+
+  /**
+   * The sheet's whole claim is that another photograph of her is one tap. It
+   * used to open the wardrobe with the outfit preselected, which is two taps
+   * and a second screen asking the question that had just been answered.
+   */
+  it('starts the render from the sheet, with no second screen in between', () => {
+    expect(page()).toContain("onPick={(outfit) => createPhoto({ style: 'glam', outfit })}");
+    // The hand-off to the wardrobe, and the state that carried it, are gone.
+    expect(page()).not.toContain('setPickedOutfit');
+    expect(read('../components/my-ai/OutfitPicker.tsx')).not.toContain('initialOutfit');
+  });
+
+  it('closes on acceptance and stays open, with the reason, on refusal', () => {
+    /*
+     * `createPhoto` clears the invitation on success, which unmounts the
+     * sheet. A refusal comes back instead of only landing in the page's own
+     * notice, which sits behind the backdrop where nobody can read it.
+     */
+    expect(page()).toContain('return { ok: true };');
+    expect(page()).toContain('return { ok: false, message, needsCredits };');
+    expect(intro()).toContain('setFailure({ message: result.message, needsCredits: result.needsCredits })');
+    expect(intro()).toContain('role="alert"');
+  });
+
+  /**
+   * TWO TAPS MUST NOT BE TWO RENDERS. Each would be a provider bill and, on
+   * her welcome offer, a second claim against an allotment of one.
+   */
+  it('cannot be double-tapped into two renders', () => {
+    // A ref, because `submitting`/`starting` state is a render behind: two
+    // taps inside one frame both read it as false.
+    expect(intro()).toContain('if (inFlight.current) return;');
+    expect(intro()).toContain('inFlight.current = true;');
+    // And the page guards every surface, not just this one.
+    expect(page()).toContain('if (creating.current) return PHOTO_ALREADY_IN_FLIGHT;');
+    expect(page()).toContain('creating.current = true;');
+  });
+
+  /**
+   * HER OPENING PORTRAIT IS A RENDER TOO, and not a row in her gallery -- so
+   * the sheet, which can open during the minute it takes, is the only thing
+   * that can stop a tap starting a second concurrent one. It did not matter
+   * while the button merely opened the wardrobe, which refuses in place.
+   */
+  it('will not start a second render alongside one already running', () => {
+    const file = intro();
+    expect(file).toContain('const ready = companion.canAddPhotos && !renderInProgress;');
+    expect(file).toContain('disabled={locked || unpriced || !ready}');
+    // Told apart, because they are different facts and a customer can tell.
+    expect(file).toContain("'Her first photo is on its way…'");
+    expect(file).toContain("'Finishing her off…'");
+    expect(page()).toContain('renderInProgress={busy}');
+  });
+
+  it('says nothing at all when a duplicate tap is what was refused', () => {
+    // Reporting our own brake as the customer's error would be a lie.
+    expect(intro()).toContain('result.message !== null');
+  });
+
+  it('leaves the offer alone when it is dismissed', () => {
+    const file = intro();
+    expect(file).toContain('Maybe later');
+    // Nothing here spends, forfeits or shortens anything: the grant is on her
+    // row and only the server touches it.
+    expect(file).not.toContain('redeem');
+    expect(file).not.toContain('expiresAt =');
+    expect(file).not.toContain('myAiApi');
+  });
+});
+
+describe('the invitation prices the button it is about to charge for', () => {
+  const intro = () => read('../components/my-ai/IntroOfferPopup.tsx');
+
+  /**
+   * The moment the button spends money instead of opening a picker, it
+   * inherits the wardrobe's rule: nobody finds out what a photograph costs by
+   * being refused one.
+   */
+  it('takes the price from her grant inside the window and the ruleset outside it', () => {
+    expect(intro()).toContain(
+      'const price = offerOpen ? companion.offer!.creditCost : companion.photoCredits;',
+    );
+  });
+
+  it('names the price on the button when the offer is not a free one', () => {
+    const file = intro();
+    expect(file).toContain("`Create photo · ${price} ${price === 1 ? 'Credit' : 'Credits'}`");
+    // "FREE" is only ever said when the configured price really is zero.
+    expect(file).toContain('const free = !unpriced && price === 0;');
+  });
+
+  it('reflects how many photographs the offer actually covers', () => {
+    // `photoCount` is configured too, so "your first new photo" is not a fact.
+    expect(intro()).toContain('`Your next ${remaining} photos are FREE`');
+  });
+
+  it('treats an unpriced photo as unavailable, never as free', () => {
+    const file = intro();
+    expect(file).toContain('const unpriced = price === null;');
+    expect(file).toContain('New photos are not available right now.');
+  });
+
+  it('offers the store rather than a button the server would refuse', () => {
+    const file = intro();
+    expect(file).toContain('balance !== null && balance < price');
+    expect(file).toContain('to="/credits"');
+  });
+});
+
+describe('a render that outlives the screen that started it', () => {
+  it('announces a photograph exactly once, on the one transition that can', () => {
+    const before = [photo({ id: 'a', status: 'generating' })];
+    const after = [photo({ id: 'a', status: 'ready' })];
+    expect(landedPhoto(before, after)?.id).toBe('a');
+    // Already ready a poll ago: announced then, not again now.
+    expect(landedPhoto(after, after)).toBeNull();
+    // Brand new rows arrive `generating`, so an arrival is not a landing.
+    expect(landedPhoto([], [photo({ id: 'b', status: 'generating' })])).toBeNull();
+    // Nothing to compare against on the very first load.
+    expect(landedPhoto(null, after)).toBeNull();
+  });
+
+  it('watches the photograph by id, so a reloaded tab still answers', () => {
+    /*
+     * Not "has her gallery changed", which needs a before-and-after no cold
+     * start has. The accepted render answers with its row, so the id is known.
+     */
+    expect(read('../pages/MyAiCompanionPage.tsx')).toContain(
+      "watchRender({ companionId: id, name: companion?.name ?? '', photoId: photo.id })",
+    );
+    expect(read('../components/my-ai/RenderWatcher.tsx')).toContain(
+      'photos.find((p) => p.id === watched.photoId)',
+    );
+  });
+
+  it('is mounted in the shell, so navigating away does not kill it', () => {
+    expect(read('../components/AppShell.tsx')).toContain('<RenderWatcher />');
+  });
+
+  it('never announces the same photograph twice', () => {
+    const watcher = read('../components/my-ai/RenderWatcher.tsx');
+    /*
+     * Her own screens -- her page and her chat -- poll her gallery and
+     * announce for themselves, her page with the viewer one tap away. So the
+     * shell's watcher stands down on any route about her, and whichever
+     * screen announces it releases the slot. Both halves are needed: standing
+     * down alone would still let this announce it again on the next screen.
+     * Pinned properly in "the shell watcher and her own screens never both
+     * announce".
+     */
+    expect(watcher).toContain('onHerScreens');
+    expect(read('../pages/MyAiCompanionPage.tsx')).toContain('stopWatchingRender(id)');
+    expect(read('../pages/MyAiChatPage.tsx')).toContain('stopWatchingRender(id)');
+  });
+
+  it('stops polling, on every way a render can end', () => {
+    const watcher = read('../components/my-ai/RenderWatcher.tsx');
+    expect(watcher).toContain("mine === undefined || mine.status === 'failed'");
+    expect(watcher).toContain('attempts < POLL_MAX_ATTEMPTS');
+  });
+
+  it('says nothing when a render failed, because there is nothing to act on', () => {
+    /*
+     * The server has already handed the entitlement back -- a promotional
+     * photograph returns to her remaining count without moving the expiry --
+     * and her page shows the failure in place. A toast about it on an
+     * unrelated screen is an interruption with no action in it.
+     */
+    const watcher = read('../components/my-ai/RenderWatcher.tsx');
+    const failed = watcher.indexOf("mine.status === 'failed'");
+    const ready = watcher.indexOf("mine.status === 'ready'");
+    expect(failed).toBeGreaterThan(0);
+    expect(failed).toBeLessThan(ready);
+    expect(watcher.slice(failed, ready)).toContain('stopWatchingRender');
+    expect(watcher.slice(failed, ready)).not.toContain('setLanded');
+  });
+});
+
+describe('the countdown runs to her grant, and nothing adjusts it', () => {
+  /*
+   * ── WHY THERE IS NOTHING LEFT TO CAP ──────────────────────────────────────
+   *
+   * This block used to guard a clamp. The duration was inferred from
+   * `expiresAt - createdAt` -- the configured window plus the seconds the
+   * provider took to save her -- so the sentence snapped the lag away and the
+   * clock had to be capped to the same snapped value, or a screen stated 24
+   * hours over a clock reading 24:00:41.
+   *
+   * The server records the configured duration now. The sentence reads that
+   * number and the clock runs to the grant's own expiry, so the two cannot
+   * disagree and there is nothing to reconcile. These hold that: the clock is
+   * the plain remaining time, and no inference has crept back in.
+   */
+  const made = '2026-12-11T09:00:00.000Z';
+  const madeMs = Date.parse(made);
+  const noSkew = { skewMs: 0 };
+  const ends = new Date(madeMs + 24 * 3_600_000).toISOString();
+
+  it('shows the plain time until the instant the grant ends', () => {
+    expect(msUntil(ends, noSkew, madeMs)).toBe(24 * 3_600_000);
+    expect(msUntil(ends, noSkew, madeMs + 12 * 3_600_000)).toBe(12 * 3_600_000);
+  });
+
+  it('reaches zero exactly when the server says the offer is over', () => {
+    expect(msUntil(ends, noSkew, madeMs + 24 * 3_600_000)).toBe(0);
+    expect(msUntil(ends, noSkew, madeMs + 25 * 3_600_000)).toBe(0);
+  });
+
+  it('is measured against the SERVER clock, not the phone in the hand', () => {
+    // A device two minutes fast must not retire the offer two minutes early.
+    expect(msUntil(ends, { skewMs: 120_000 }, madeMs)).toBe(24 * 3_600_000 + 120_000);
+  });
+
+  it('is what both surfaces that show a clock actually use', () => {
+    const intro = read('../components/my-ai/IntroOfferPopup.tsx');
+    const tile = read('../components/my-ai/OfferCountdown.tsx');
+    expect(intro).toContain('msUntil(deadline, clock)');
+    expect(tile).toContain('msUntil(expiresAt, clock)');
+  });
+
+  it('has no inference, snapping or tolerance anywhere near it', () => {
+    /*
+     * Named rather than described: these are the identifiers the removed
+     * machinery had, and the point of the fix is that they are gone from the
+     * shared package rather than merely unused by these two screens.
+     */
+    const shared = read('../../../../packages/shared/src/myAi.ts');
+    // Gone as code. The words survive only in the note explaining the removal,
+    // so the check is on what is callable, not on what is written.
+    expect(shared).not.toMatch(/export function offerWindowMinutes/);
+    expect(shared).not.toMatch(/export function offerTimeLeft/);
+    expect(shared).not.toMatch(/const tolerance|Math\.min\(left/);
+    // What replaced them takes the stored minutes, not two instants to
+    // subtract. The server records the duration, so nothing has to infer it.
+    expect(shared).toContain('export function myAiOfferDuration(minutes: number)');
+  });
+
+  it('reads the duration off her grant, where the server put it', () => {
+    const intro = read('../components/my-ai/IntroOfferPopup.tsx');
+    expect(intro).toContain('myAiOfferDuration(companion.offer.durationMinutes)');
+    // Her creation time is no longer part of any offer arithmetic.
+    expect(intro).not.toContain('companion.createdAt');
+  });
+});
+
+describe('the shell watcher and her own screens never both announce', () => {
+  const watcher = () => read('../components/my-ai/RenderWatcher.tsx');
+  const page = () => read('../pages/MyAiCompanionPage.tsx');
+
+  /**
+   * THREE SCREENS POLL HER GALLERY, AND NEVER TWO AT ONCE.
+   *
+   * Her page and her chat both poll -- each has a pending state of its own to
+   * keep -- and this watcher covers every screen that has neither. They are
+   * mutually exclusive by route, so the customer's device is never making two
+   * sets of these requests. If a fourth poller ever appears, this is where the
+   * question gets asked again.
+   */
+  it('counts the pollers, so a fourth cannot arrive unnoticed', () => {
+    const pollers = [
+      '../pages/MyAiCompanionPage.tsx',
+      '../pages/MyAiChatPage.tsx',
+      '../components/my-ai/RenderWatcher.tsx',
+    ];
+    for (const file of pollers) expect(read(file)).toContain('POLL_INTERVAL_MS');
+    // Nothing else in the customer app asks the network on a timer.
+    expect(read('../components/AppShell.tsx')).not.toContain('POLL_INTERVAL_MS');
+  });
+
+  it('stands down on every route that is about her, not just her page', () => {
+    /*
+     * Her chat is one of her screens and polls for itself. Matched on her id
+     * rather than on a route list, so a screen added under her later is
+     * covered without anybody remembering to come back here.
+     */
+    const file = watcher();
+    expect(file).toContain('pathname.startsWith(`/my-ai/${watched.companionId}`)');
+    expect(file).toContain('if (watched === null || onHerScreens) return;');
+  });
+
+  it('hands the announcement to whichever screen is actually on', () => {
+    // Both of her screens release the slot once they have seen it settle.
+    expect(page()).toContain('stopWatchingRender(id)');
+    expect(read('../pages/MyAiChatPage.tsx')).toContain('stopWatchingRender(id)');
+  });
+
+  /**
+   * THE HAND-OVER RACE, in both directions.
+   *
+   * Walking to the chat as the photograph lands: the page's poll resolves
+   * after it has unmounted, and must NOT release the slot the watcher now
+   * owns -- or nothing announces at all.
+   *
+   * Walking back as it lands: the watcher's poll resolves after it has stood
+   * down, and must NOT announce -- or it announces over the page's own notice.
+   */
+  it('drops the answer to a poll that outlived its screen, on both sides', () => {
+    // The page: every line that touches the slot is after the liveness guard.
+    const file = page();
+    const guard = file.indexOf('if (!live.current) return;');
+    expect(guard).toBeGreaterThan(0);
+    expect(file.indexOf('stopWatchingRender(id)')).toBeGreaterThan(guard);
+    // The watcher: a cancelled effect neither announces nor reschedules.
+    expect(watcher()).toContain('if (cancelled) return;');
+    expect(watcher()).toContain('cancelled = true;');
+  });
+
+  /**
+   * `attempts` is local to the effect and the effect restarts on every
+   * navigation, so without releasing the slot a render stuck at the provider
+   * would be picked up again, from zero, by every screen the customer opened.
+   */
+  it('gives up for good rather than once per screen', () => {
+    const file = watcher();
+    const cap = file.indexOf('attempts < POLL_MAX_ATTEMPTS');
+    expect(file.slice(cap)).toContain('stopWatchingRender(watched.companionId)');
+  });
+
+  it('keeps one slot, so a second render cannot be forgotten behind a first', () => {
+    // The server refuses a second render per account anyway (409), so one
+    // slot is the shape of the thing rather than a simplification.
+    const store = read('./myAiRender.ts');
+    expect(store).toContain('let current: WatchedRender | null | undefined;');
+    expect(store).toContain('export function stopWatchingRender(companionId?: string)');
+    // Releasing names the companion, so one page cannot cancel another's render.
+    expect(store).toContain('if (companionId !== undefined && watched.companionId !== companionId) return;');
+  });
+});
+

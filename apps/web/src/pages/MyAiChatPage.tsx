@@ -10,6 +10,7 @@ import { ApiRequestError, myAiApi } from '../lib/api';
 import { absoluteMediaUrl } from '../lib/media';
 import { ChevronLeftIcon } from '../components/icons';
 import PhotoReadyToast from '../components/my-ai/PhotoReadyToast';
+import { landedPhoto, stopWatchingRender, watchedRender } from '../lib/myAiRender';
 
 /* The gallery's cadence, because it is the same wait being watched. */
 const POLL_INTERVAL_MS = 3_000;
@@ -110,20 +111,34 @@ export default function MyAiChatPage() {
     setCompanion(her.companion);
     setPhotos((before) => {
       /*
-       * Compared against what was on screen a moment ago rather than against a
-       * timestamp: this poll is the only thing that can turn 'generating' into
+       * ONE RULE, SHARED WITH HER PAGE AND THE SHELL'S WATCHER. Compared
+       * against what was on screen a moment ago rather than against a
+       * timestamp: a poll is the only thing that can turn 'generating' into
        * 'ready', so it is the one place the change can be noticed without
-       * guessing at clocks.
+       * guessing at clocks. See `landedPhoto` -- three screens announcing a
+       * photograph is three chances to disagree about what "it landed" means.
        */
-      if (before) {
-        const was = new Map(before.map((photo) => [photo.id, photo.status]));
-        const landed = gallery.photos.find(
-          (photo) => photo.status === 'ready' && was.get(photo.id) === 'generating',
-        );
-        if (landed) setArrived(landed);
-      }
+      const landed = landedPhoto(before, gallery.photos);
+      if (landed) setArrived(landed);
       return gallery.photos;
     });
+
+    /*
+     * ── THIS SCREEN HAS TOLD THEM, SO NOTHING ELSE MAY ──────────────────────
+     *
+     * The shell's watcher covers the screens that cannot say it themselves --
+     * Home, the lobby, the store. It stands down while the customer is on one
+     * of HER screens, but standing down is not enough on its own: a render
+     * that landed here and was announced here would be announced a second
+     * time the moment they wandered off, because the watcher would pick the
+     * slot up and find a photograph that is ready. So whoever announces it
+     * releases it. Her own page does exactly the same.
+     */
+    const watching = watchedRender();
+    if (watching !== null && watching.companionId === id) {
+      const mine = gallery.photos.find((photo) => photo.id === watching.photoId);
+      if (mine === undefined || mine.status !== 'generating') stopWatchingRender(id);
+    }
   }, [id]);
 
   /* Bounded on purpose: an unbounded poll is a tab that heats a phone. */

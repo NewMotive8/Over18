@@ -115,6 +115,7 @@ export default function CompanionTile({
         <OfferCountdown
           compact
           expiresAt={companion.offer.expiresAt}
+          /* The other end of the window, so the clock cannot exceed it. */
           clock={clock}
           credits={companion.offer.creditCost}
           photosRemaining={companion.offer.photosRemaining}

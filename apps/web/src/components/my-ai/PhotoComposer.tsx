@@ -42,19 +42,11 @@ export interface PhotoComposerProps {
   busy: boolean;
   onCancel: () => void;
   onCreate: (input: { prompt?: string; style: string; outfit?: string }) => void;
-  /** Preselected when the user arrived here from the "dress her up" prompt. */
-  initialOutfit?: string | null;
 }
 
-export default function PhotoComposer({
-  name,
-  busy,
-  onCancel,
-  onCreate,
-  initialOutfit = null,
-}: PhotoComposerProps) {
+export default function PhotoComposer({ name, busy, onCancel, onCreate }: PhotoComposerProps) {
   const [prompt, setPrompt] = useState('');
-  const [outfit, setOutfit] = useState<string | null>(initialOutfit);
+  const [outfit, setOutfit] = useState<string | null>(null);
   const [style, setStyle] = useState<string>(MY_AI_PHOTO_STYLES[0].id);
 
   /* Exactly one of the two is ever set, so this mirrors what will be sent. */
