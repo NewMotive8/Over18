@@ -372,6 +372,30 @@ describe('My AI pricing', () => {
       expect(schema).toContain('sql`request_key IS NOT NULL`');
     });
 
+    /*
+     * CAUGHT ON STAGING, NOT HERE -- which is why it is here now.
+     *
+     * The route used to call `createPhoto` twice, once for a tapped outfit and
+     * once for a typed description. The request key was added to one of them.
+     * Every test passed, because the tests drive the typed path, and the app
+     * uses the tapped one: the guarantee was missing exactly where customers
+     * are. A single call cannot drift from itself.
+     */
+    it('records a photograph in one place, so no path can be forgotten', () => {
+      const routes = read('../routes/my-ai.ts');
+      const calls = routes.match(/await createPhoto\(/g) ?? [];
+      expect(calls).toHaveLength(1);
+      expect(routes).toContain('requestKey: photoRequestKey,');
+      // The outfit is a choice of PROMPT, not a choice of insert.
+      expect(routes).toContain('prompt: chosen');
+      expect(routes).toContain('outfit: chosen ?? null,');
+    });
+
+    it('builds a companion in one place too', () => {
+      const routes = read('../routes/my-ai.ts');
+      expect((routes.match(/await createCompanion\(/g) ?? [])).toHaveLength(1);
+    });
+
     it('charges only after ownership and readiness are settled', () => {
       const routes = read('../routes/my-ai.ts');
       const notYours = routes.indexOf("error: 'not_found', message: 'Companion not found.'");

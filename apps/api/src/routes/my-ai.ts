@@ -484,23 +484,32 @@ export default async function myAiRoutes(
         });
         if (!charged.ok) return { ok: false, refused: charged.refusal } as const;
 
-        const made = chosen
-          ? await createPhoto(tx, id, {
-              prompt: outfitPhotoPrompt({
+        /*
+         * ONE CALL, NOT ONE PER BRANCH.
+         *
+         * This was a ternary over two near-identical `createPhoto` calls, and
+         * a field added to one of them was quietly missing from the other --
+         * which is exactly how the request key came to be stored for a typed
+         * description and not for a tapped outfit. The outfit is the path the
+         * app actually uses, so the guarantee was absent where it mattered and
+         * present where it was tested.
+         *
+         * Only the PROMPT differs between the two, so only the prompt is a
+         * choice now. Anything added here is added once, for both.
+         */
+        const made = await createPhoto(tx, id, {
+          prompt: chosen
+            ? outfitPhotoPrompt({
                 outfit: chosen,
                 companionId: companion.id,
                 attributes: companion.attributes,
-              }),
-              style: body.style,
-              outfit: chosen,
-              offerClaim: charged.charge.kind === 'offer',
-            })
-          : await createPhoto(tx, id, {
-              prompt: body.prompt!,
-              style: body.style,
-              offerClaim: charged.charge.kind === 'offer',
-              requestKey: photoRequestKey,
-            });
+              })
+            : body.prompt!,
+          style: body.style,
+          outfit: chosen ?? null,
+          offerClaim: charged.charge.kind === 'offer',
+          requestKey: photoRequestKey,
+        });
 
         return { ok: true, made, charge: charged.charge } as const;
         },
