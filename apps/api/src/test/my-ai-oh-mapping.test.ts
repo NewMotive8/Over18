@@ -120,7 +120,10 @@ describe('the values OhAPI actually uses', () => {
   it('carries the required fields OH refuses a create without', () => {
     const payload = build();
     expect(payload.firstName).toBe('Lisa');
-    expect(payload.lastName).toBeTruthy(); // OH requires one; the flow asks for a single name
+    // Non-empty because OH answers `400 lastName should not be empty`, but a
+    // placeholder rather than a name: the flow asks for one name, and a drawn-
+    // at-random surname once made a Black American companion "Jannet Sato".
+    expect(payload.lastName).toBe('.');
     expect(payload.gender).toBe('Female');
     expect(payload.ethnicity).toBe('Latina');
     expect(payload.nationality).toBeTruthy();
@@ -130,7 +133,10 @@ describe('the values OhAPI actually uses', () => {
 
 describe('hair style, which OhAPI has no field for', () => {
   it('uses a real hairLength where one exists and adds no prose at all', () => {
-    for (const id of ['straight', 'bob', 'pixie']) {
+    // `braids` joined this list once `Short braids` was found in the live
+    // vocabulary: it is the only braided value OH has, and asking for `Long`
+    // and describing braids in prose is what produced half-braided hair.
+    for (const id of ['straight', 'bob', 'pixie', 'braids']) {
       const payload = build({ hairStyle: id });
       expect(payload.hairLength).toBeTruthy();
       expect(payload.additionalDescription).toBeUndefined();
@@ -144,8 +150,99 @@ describe('hair style, which OhAPI has no field for', () => {
   });
 
   it('keeps the free text well inside OH’s 1,000-character limit', () => {
-    const payload = build({ hairStyle: 'braids' });
+    const payload = build({ hairStyle: 'bun' });
     expect((payload.additionalDescription ?? '').length).toBeLessThan(1000);
+  });
+
+  it('asks for braids structurally, because OH really does have a value for them', () => {
+    expect(build({ hairStyle: 'braids' }).hairLength).toBe('Short braids');
+  });
+});
+
+/*
+ * Each of these was measured wrong on a live companion before it was sent.
+ * They are regression guards for a specific defect, not taste: see
+ * `docs/my-ai-oh-mapping-audit.md`.
+ */
+describe('the fields the provider invents when we say nothing', () => {
+  it('pairs a skin tone with every ethnicity, which is the whole of the reported defect', () => {
+    const tones: Record<string, string> = {
+      white: 'Warm Ivory',
+      latina: 'Golden Olive',
+      black: 'Rich Brown',
+      mideast: 'Olive',
+      asian: 'Light',
+    };
+    for (const [id, tone] of Object.entries(tones)) {
+      expect(build({ ethnicity: id }).skinTone).toBe(tone);
+    }
+  });
+
+  it('never lets an ethnicity travel without its skin tone', () => {
+    // The defect was not a wrong value, it was a missing one: `Black` alone
+    // came back `Light Olive`.
+    for (const id of ['white', 'latina', 'black', 'mideast', 'asian']) {
+      const payload = build({ ethnicity: id });
+      expect(payload.ethnicity).toBeTruthy();
+      expect(payload.skinTone).toBeTruthy();
+      expect(payload.nippleColour).toBeTruthy();
+    }
+  });
+
+  it('pairs a body shape with every figure, so the two cannot contradict', () => {
+    // Observed before the fix: `Slim` build, `Thick hourglass` shape.
+    for (const id of ['petite', 'slim', 'athletic', 'curvy', 'voluptuous']) {
+      const payload = build({ figure: id });
+      expect(payload.bodyBuild).toBeTruthy();
+      expect(payload.bodyShape).toBeTruthy();
+    }
+  });
+
+  it('states her relationship status for every dynamic, not just the three with a style', () => {
+    // Observed before the fix: a companion chosen as a colleague came back
+    // `Open relationship`, and another `Married`.
+    const dynamics = ['girlfriend', 'wife', 'fwb', 'roommate', 'colleague',
+      'bestfriend', 'classmate', 'stranger', 'tutor'];
+    for (const id of dynamics) {
+      expect(build({ relationship: id }).relationshipStatus).toBeTruthy();
+    }
+    expect(build({ relationship: 'wife' }).relationshipStatus).toBe('Married');
+    expect(build({ relationship: 'colleague' }).relationshipStatus).toBe('Single');
+  });
+
+  it('sends a personality for all thirteen, not an attitude alone', () => {
+    // `innocent`, `obsessed` and `sassy` used to send only an attitude, while
+    // matching values sat unused in OH's 181-value personality list.
+    const all = ['bratty', 'innocent', 'seductive', 'dominant', 'submissive', 'loving',
+      'flirty', 'nurturing', 'silly', 'romantic', 'bimbo', 'obsessed', 'sassy'];
+    for (const id of all) {
+      expect(build({ personality: id }).personality?.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('nails down the attributes nobody chose, so unselected is not unpredictable', () => {
+    const payload = build();
+    expect(payload.height).toBe("5'6\"");
+    expect(payload.orientation).toBe('Straight');
+    expect(payload.vaginaSize).toBe('Average');
+    expect(payload.sexDrive).toBe('Average');
+    expect(payload.sexualExperience).toBe('Moderate');
+    expect(payload.tattoos).toBe('None');
+  });
+
+  it('sends a non-empty kinks list, because an empty one is ignored', () => {
+    // Verified live twice: `[]` came back with five invented kinks, among them
+    // public sex and a corruption kink. A list sent is a list kept.
+    expect(build().kinks?.length).toBeGreaterThan(0);
+  });
+
+  it('gives every companion the same neutral nationality', () => {
+    // It used to vary by ethnicity, and the provider turned that into a home
+    // town nobody chose: Mexico City, Beirut.
+    const seen = new Set(
+      ['white', 'latina', 'black', 'mideast', 'asian'].map((id) => build({ ethnicity: id }).nationality),
+    );
+    expect(seen.size).toBe(1);
   });
 });
 
