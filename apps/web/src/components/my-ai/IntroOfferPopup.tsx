@@ -1,4 +1,4 @@
-import { MY_AI_INTRO_OUTFITS, MY_AI_OUTFITS, formatCountdown } from '@over18/shared';
+import { MY_AI_INTRO_OUTFITS, MY_AI_OUTFITS, formatCountdown, myAiOfferDuration } from '@over18/shared';
 import type { MyAiCompanion } from '@over18/shared';
 
 /**
@@ -34,19 +34,21 @@ export default function IntroOfferPopup({
   const free = offerOpen && companion.offer!.creditCost === 0;
 
   /*
-   * How long the offer RAN, worked out from her own grant rather than from a
-   * constant. An operator can change it to six hours or three days, and this
-   * sentence follows without a deploy.
+   * How long the offer RUNS, read from her grant -- not worked out from it.
+   *
+   * This used to subtract her creation time from the deadline and round to the
+   * nearest hour. That is not the duration: the grant is stamped when her
+   * render finishes, so the difference also carried however long the provider
+   * took, and the rounding hid it. It also turned a 90-minute window into
+   * "2 hours" and floored anything under half an hour to "1 hour" -- a
+   * promise the offer did not make.
+   *
+   * The server now stores the configured duration and reports it, so this is
+   * the operator's own number, said exactly. An operator can change it to
+   * ninety minutes or three days and this sentence follows without a deploy.
    */
-  const hours =
-    companion.offer !== null
-      ? Math.max(
-          1,
-          Math.round(
-            (new Date(companion.offer.expiresAt).getTime() - new Date(companion.createdAt).getTime()) / 3_600_000,
-          ),
-        )
-      : null;
+  const window =
+    companion.offer !== null ? myAiOfferDuration(companion.offer.durationMinutes) : null;
 
   const tiles = MY_AI_INTRO_OUTFITS.map((id) => MY_AI_OUTFITS.find((o) => o.id === id)).filter(
     (o): o is (typeof MY_AI_OUTFITS)[number] => o !== undefined,
@@ -84,7 +86,7 @@ export default function IntroOfferPopup({
             {free ? 'Your first new photo is FREE' : `Your first new photo is ${companion.offer!.creditCost} Credits`}
           </p>
           <p className="text-xs text-rose-300/90">
-            {hours !== null && <>Available for {hours} {hours === 1 ? 'hour' : 'hours'} · </>}
+            {window && <>Available for {window} · </>}
             <span role="timer" aria-label="Time left on your offer" className="font-mono tabular-nums">
               {formatCountdown(msLeft!)}
             </span>{' '}

@@ -118,10 +118,13 @@ export async function inGenerationSlot<T>(
   db: Db,
   userId: string,
   run: (tx: Db) => Promise<T>,
-): Promise<{ busy: true } | { busy: false; value: T }> {
+  /** The work this request's key already did. See `inAccountSlot`. */
+  replay?: (tx: Db) => Promise<T | null>,
+): Promise<{ busy: true } | { busy: false; value: T; replayed: boolean }> {
   return inAccountSlot(db, {
     key: 'my-ai-photo',
     userId,
+    replay,
     busy: async (tx) => (await countGenerating(tx, userId)) > 0,
     run,
   });
@@ -138,10 +141,41 @@ export async function countGenerating(db: Db, userId: string): Promise<number> {
 }
 
 /** Record the request before the provider is called, exactly like a companion. */
+/**
+ * The photograph this key already asked for, or null if it is a new request.
+ *
+ * Checked before anything is charged or started, and checked again by a unique
+ * index on the way in -- the first answers a retry with the original
+ * photograph, the second makes that answer true even if the check is raced.
+ */
+export async function photoByRequestKey(
+  db: Db,
+  companionId: string,
+  requestKey: string,
+): Promise<UserCompanionPhotoRow | null> {
+  const [row] = await db
+    .select()
+    .from(userCompanionPhotos)
+    .where(
+      and(
+        eq(userCompanionPhotos.companionId, companionId),
+        eq(userCompanionPhotos.requestKey, requestKey),
+      ),
+    )
+    .limit(1);
+  return row ?? null;
+}
+
 export async function createPhoto(
   db: Db,
   companionId: string,
-  input: { prompt: string; style: string; outfit?: string | null; offerClaim?: boolean },
+  input: {
+    prompt: string;
+    style: string;
+    outfit?: string | null;
+    offerClaim?: boolean;
+    requestKey?: string | null;
+  },
 ): Promise<UserCompanionPhotoRow> {
   const [row] = await db
     .insert(userCompanionPhotos)
@@ -155,6 +189,9 @@ export async function createPhoto(
       // Which photograph spent her free wardrobe photo, so a failed render can
       // hand the entitlement back a minute later when the request is long gone.
       offerClaim: input.offerClaim ?? false,
+      // The tap this came from, so a retry of it finds this row rather than
+      // commissioning a second render.
+      requestKey: input.requestKey ?? null,
       status: 'generating',
     })
     .returning();

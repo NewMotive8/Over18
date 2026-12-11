@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import type { MyAiEnv } from '../env.js';
@@ -65,6 +66,8 @@ beforeEach(async () => {
 async function publishRuleset(
   over: {
     photoCredits?: number | null;
+    /** Priced creation. Left out, creation is free, as it is on staging. */
+    creationCredits?: number;
     maxCompanions?: number;
     /** null configures NO offer at all; otherwise the welcome offer's terms. */
     offer?: { minutes?: number; photos?: number; credits?: number; eligibility?: string } | null;
@@ -91,6 +94,18 @@ async function publishRuleset(
       `INSERT INTO economy_ruleset_action_costs (ruleset_id, action_type, unit, credit_cost, enabled)
        VALUES ($1, 'my_ai_photo', 'per_action', $2, true)`,
       [id, over.photoCredits ?? PHOTO_PRICE],
+    );
+  }
+
+  /*
+   * `my_ai_companion` is the one action an operator may enable at zero, so a
+   * test that needs creation to COST something has to say so.
+   */
+  if (over.creationCredits !== undefined) {
+    await q(
+      `INSERT INTO economy_ruleset_action_costs (ruleset_id, action_type, unit, credit_cost, enabled)
+       VALUES ($1, 'my_ai_companion', 'per_action', $2, true)`,
+      [id, over.creationCredits],
     );
   }
 
@@ -166,13 +181,22 @@ async function account(credits: number) {
 async function companion(
   userId: string,
   over: {
-    grant?: { expiresAt?: Date; photosRemaining?: number; creditCost?: number } | null;
+    grant?: {
+      expiresAt?: Date;
+      photosRemaining?: number;
+      creditCost?: number;
+      durationMinutes?: number;
+    } | null;
+    requestKey?: string;
   } = {},
 ) {
   const grant = over.grant === null ? null : {
     expiresAt: over.grant?.expiresAt ?? new Date(Date.now() + 60 * 60 * 1000),
     photosRemaining: over.grant?.photosRemaining ?? 1,
     creditCost: over.grant?.creditCost ?? 0,
+    // Part of the same set of terms, so the database requires it whenever the
+    // rest of the grant is there.
+    durationMinutes: over.grant?.durationMinutes ?? 1440,
   };
   const [row] = await ctx.db
     .insert(userCompanions)
@@ -204,6 +228,8 @@ async function companion(
       offerExpiresAt: grant?.expiresAt ?? null,
       offerPhotosRemaining: grant?.photosRemaining ?? null,
       offerCreditCost: grant?.creditCost ?? null,
+      offerDurationMinutes: grant?.durationMinutes ?? null,
+      requestKey: over.requestKey ?? null,
     })
     .returning();
   return row;
@@ -241,6 +267,377 @@ const chargeFor = async (userId: string, companionId: string) => {
   const { chargePhoto } = await import('../services/my-ai/my-ai-charging.js');
   return chargePhoto(ctx.db, { enabled: true }, { userId, companionId });
 };
+
+/*
+ * ── ONE TAP, HOWEVER MANY TIMES IT ARRIVES ──────────────────────────────────
+ *
+ * Mirrors the photos route exactly: the key is looked up FIRST, under the
+ * account's lock, then the one-at-a-time rule, then the money, then the row.
+ * Going through the route itself is not possible in a provider-less suite --
+ * it answers 503 before reaching any of this, by design -- so the order is
+ * reproduced here and pinned against the real file in `my-ai-charging.test.ts`.
+ */
+const startPhotoWithKey = async (userId: string, companionId: string, requestKey: string) => {
+  const { inGenerationSlot, createPhoto, photoByRequestKey } = await import(
+    '../services/my-ai/my-ai-photos.js'
+  );
+  const { chargePhoto } = await import('../services/my-ai/my-ai-charging.js');
+
+  return inGenerationSlot(
+    ctx.db,
+    userId,
+    async (tx) => {
+      const charged = await chargePhoto(tx, { enabled: true }, {
+        userId,
+        companionId,
+        requestKey,
+      });
+      if (!charged.ok) return { ok: false as const, refused: charged.refusal };
+      const made = await createPhoto(tx, companionId, {
+        prompt: 'In a summer dress, in a park',
+        style: 'glam',
+        offerClaim: charged.charge.kind === 'offer',
+        requestKey,
+      });
+      return { ok: true as const, made };
+    },
+    async (tx) => {
+      const already = await photoByRequestKey(tx, companionId, requestKey);
+      return already ? { ok: true as const, made: already } : null;
+    },
+  );
+};
+
+/** How many photographs she actually has, whatever anybody was told. */
+const photosOf = async (companionId: string) => {
+  const { rows } = await q<{ n: string }>(
+    `SELECT count(*) AS n FROM user_companion_photos WHERE companion_id = $1`,
+    [companionId],
+  );
+  return Number(rows[0]!.n);
+};
+
+/** How many paid actions this customer has, which is what a double charge looks like. */
+const paidActionsOf = async (userId: string) => {
+  const { rows } = await q<{ n: string }>(
+    `SELECT count(*) AS n FROM paid_actions WHERE user_id = $1`,
+    [userId],
+  );
+  return Number(rows[0]!.n);
+};
+
+describe('the same tap, arriving twice', () => {
+  it('makes one photograph and charges once, while the first is still running', async () => {
+    await publishRuleset();
+    const me = await account(500);
+    const her = await companion(me.id, { grant: null });
+
+    const first = await startPhotoWithKey(me.id, her.id, 'tap-1');
+    const again = await startPhotoWithKey(me.id, her.id, 'tap-1');
+
+    expect(first.busy).toBe(false);
+    expect(again.busy).toBe(false);
+    // The SAME photograph, not a second one -- and not a 409 either: a retry
+    // must never be refused as a collision with its own original.
+    expect((again as { value: { made: { id: string } } }).value.made.id).toBe(
+      (first as { value: { made: { id: string } } }).value.made.id,
+    );
+    expect(await photosOf(her.id)).toBe(1);
+    expect(await balanceOf(me.id)).toBe(500 - PHOTO_PRICE);
+    expect(await paidActionsOf(me.id)).toBe(1);
+  });
+
+  /*
+   * THE CASE THE LOCK CANNOT COVER, and the reason this work was asked for.
+   * Once the first render has finished there is nothing in flight to collide
+   * with, so only the key can tell a retry from a second request.
+   */
+  it('makes one photograph and charges once, long after the first finished', async () => {
+    await publishRuleset();
+    const me = await account(500);
+    const her = await companion(me.id, { grant: null });
+
+    const first = await startPhotoWithKey(me.id, her.id, 'tap-1');
+    const photoId = (first as { value: { made: { id: string } } }).value.made.id;
+    // The render lands. Nothing is in flight any more.
+    await q(`UPDATE user_companion_photos SET status = 'ready' WHERE id = $1`, [photoId]);
+
+    const again = await startPhotoWithKey(me.id, her.id, 'tap-1');
+
+    expect((again as { value: { made: { id: string } } }).value.made.id).toBe(photoId);
+    expect(await photosOf(her.id)).toBe(1);
+    expect(await balanceOf(me.id)).toBe(500 - PHOTO_PRICE);
+    expect(await paidActionsOf(me.id)).toBe(1);
+  });
+
+  it('still lets her owner buy a genuine second photograph', async () => {
+    await publishRuleset();
+    const me = await account(500);
+    const her = await companion(me.id, { grant: null });
+
+    const first = await startPhotoWithKey(me.id, her.id, 'tap-1');
+    await q(`UPDATE user_companion_photos SET status = 'ready' WHERE id = $1`, [
+      (first as { value: { made: { id: string } } }).value.made.id,
+    ]);
+    // A NEW tap, so a new key. This is a second photograph, and it is paid for.
+    const second = await startPhotoWithKey(me.id, her.id, 'tap-2');
+
+    expect((second as { value: { made: { id: string } } }).value.made.id).not.toBe(
+      (first as { value: { made: { id: string } } }).value.made.id,
+    );
+    expect(await photosOf(her.id)).toBe(2);
+    expect(await balanceOf(me.id)).toBe(500 - PHOTO_PRICE * 2);
+  });
+
+  it('does not spend her welcome photograph twice', async () => {
+    await publishRuleset();
+    const me = await account(0);
+    const her = await companion(me.id, { grant: { photosRemaining: 1 } });
+
+    await startPhotoWithKey(me.id, her.id, 'tap-1');
+    expect((await grantOf(her.id)).remaining).toBe(0);
+
+    // The retry takes nothing further: she had one, and it bought one.
+    await startPhotoWithKey(me.id, her.id, 'tap-1');
+    expect((await grantOf(her.id)).remaining).toBe(0);
+    expect(await photosOf(her.id)).toBe(1);
+    // And no Credits were reached for either, which a customer with none
+    // would otherwise have been refused for.
+    expect(await balanceOf(me.id)).toBe(0);
+  });
+
+  it('is scoped to the companion, so her sister is not mistaken for a retry', async () => {
+    await publishRuleset();
+    const me = await account(500);
+    const ada = await companion(me.id, { grant: null });
+    const mara = await companion(me.id, { grant: null });
+
+    const first = await startPhotoWithKey(me.id, ada.id, 'same-key');
+    await q(`UPDATE user_companion_photos SET status = 'ready' WHERE companion_id = $1`, [ada.id]);
+    const other = await startPhotoWithKey(me.id, mara.id, 'same-key');
+
+    expect(other.busy).toBe(false);
+    expect((other as { value: { made: { id: string } } }).value.made.id).not.toBe(
+      (first as { value: { made: { id: string } } }).value.made.id,
+    );
+    expect(await photosOf(mara.id)).toBe(1);
+  });
+
+  it('refuses a duplicate key at the database, not just at the lookup', async () => {
+    await publishRuleset();
+    const me = await account(500);
+    const her = await companion(me.id, { grant: null });
+    const { createPhoto } = await import('../services/my-ai/my-ai-photos.js');
+
+    await createPhoto(ctx.db, her.id, { prompt: 'one', style: 'glam', requestKey: 'tap-1' });
+    /*
+     * The lookup that precedes an insert can always be raced. The unique index
+     * is what makes "one tap, one photograph" true rather than likely -- so it
+     * is asserted directly, by going round the lookup entirely.
+     */
+    await expect(
+      createPhoto(ctx.db, her.id, { prompt: 'two', style: 'glam', requestKey: 'tap-1' }),
+    ).rejects.toThrow();
+    expect(await photosOf(her.id)).toBe(1);
+  });
+
+  it('leaves a key off a photograph nobody keyed, without colliding', async () => {
+    await publishRuleset();
+    const me = await account(500);
+    const her = await companion(me.id, { grant: null });
+    const { createPhoto } = await import('../services/my-ai/my-ai-photos.js');
+
+    // Two unkeyed photographs. A plain unique index would call these a clash.
+    await createPhoto(ctx.db, her.id, { prompt: 'one', style: 'glam' });
+    await createPhoto(ctx.db, her.id, { prompt: 'two', style: 'glam' });
+    expect(await photosOf(her.id)).toBe(2);
+  });
+});
+
+describe('the same tap making her, arriving twice', () => {
+  const madeBy = async (userId: string) => {
+    const { rows } = await q<{ n: string }>(
+      `SELECT count(*) AS n FROM user_companions WHERE user_id = $1`,
+      [userId],
+    );
+    return Number(rows[0]!.n);
+  };
+
+  it('builds one companion and charges once', async () => {
+    /*
+     * Creation has to COST something for a double charge to be visible at all.
+     * Staging leaves it free, which is why the fixture does.
+     */
+    await publishRuleset({ creationCredits: 5 });
+    const me = await account(500);
+    const { inAccountSlot } = await import('../services/my-ai/my-ai-slot.js');
+    const { companionByRequestKey, createCompanion } = await import(
+      '../services/my-ai/my-ai-service.js'
+    );
+    const { chargeCompanionCreation } = await import('../services/my-ai/my-ai-charging.js');
+
+    const draft = {
+      name: 'Ada', age: 24, voice: 'Serena',
+      ethnicity: 'latina', hairColour: 'blonde', hairStyle: 'shoulder', eyeColour: 'green',
+      figure: 'curvy', breasts: 'large', butt: 'medium',
+      personality: 'flirty', relationship: 'girlfriend', job: 'nurse', interests: ['yoga'],
+    } as never;
+
+    const attempt = () =>
+      inAccountSlot<{ id: string }>(ctx.db, {
+        key: 'my-ai-companion',
+        userId: me.id,
+        replay: async (tx) => companionByRequestKey(tx, me.id, 'tap-1'),
+        busy: async () => false,
+        run: async (tx) => {
+          await chargeCompanionCreation(tx, { enabled: true }, me.id, null, 'tap-1');
+          return createCompanion(tx, me.id, draft, 'tap-1');
+        },
+      });
+
+    const first = await attempt();
+    const again = await attempt();
+
+    expect((again as { value: { id: string } }).value.id).toBe(
+      (first as { value: { id: string } }).value.id,
+    );
+    expect(await madeBy(me.id)).toBe(1);
+    expect(await paidActionsOf(me.id)).toBe(1);
+  });
+
+  it('refuses a duplicate key at the database too', async () => {
+    const me = await account(0);
+    const { createCompanion } = await import('../services/my-ai/my-ai-service.js');
+    const draft = {
+      name: 'Ada', age: 24, voice: 'Serena',
+      ethnicity: 'latina', hairColour: 'blonde', hairStyle: 'shoulder', eyeColour: 'green',
+      figure: 'curvy', breasts: 'large', butt: 'medium',
+      personality: 'flirty', relationship: 'girlfriend', job: 'nurse', interests: ['yoga'],
+    } as never;
+
+    await createCompanion(ctx.db, me.id, draft, 'tap-1');
+    await expect(createCompanion(ctx.db, me.id, draft, 'tap-1')).rejects.toThrow();
+    expect(await madeBy(me.id)).toBe(1);
+  });
+
+  it('is scoped to the customer, so two people may tap the same key', async () => {
+    const me = await account(0);
+    const you = await account(0);
+    const { createCompanion } = await import('../services/my-ai/my-ai-service.js');
+    const draft = {
+      name: 'Ada', age: 24, voice: 'Serena',
+      ethnicity: 'latina', hairColour: 'blonde', hairStyle: 'shoulder', eyeColour: 'green',
+      figure: 'curvy', breasts: 'large', butt: 'medium',
+      personality: 'flirty', relationship: 'girlfriend', job: 'nurse', interests: ['yoga'],
+    } as never;
+
+    await createCompanion(ctx.db, me.id, draft, 'tap-1');
+    await createCompanion(ctx.db, you.id, draft, 'tap-1');
+    expect(await madeBy(me.id)).toBe(1);
+    expect(await madeBy(you.id)).toBe(1);
+  });
+});
+
+/*
+ * ── THE WINDOW, STORED AND REPORTED AS CONFIGURED ───────────────────────────
+ *
+ * "Remove any remaining duration inference, snapping or tolerance." So the
+ * number an operator typed is the number stored, and the number reported.
+ */
+describe('the configured duration, carried whole', () => {
+  const minutesOn = async (companionId: string) => {
+    const { rows } = await q<{ m: number }>(
+      `SELECT offer_duration_minutes AS m FROM user_companions WHERE id = $1`,
+      [companionId],
+    );
+    return rows[0]!.m;
+  };
+
+  it('stores the ordinary day exactly', async () => {
+    const { readMyAiEconomy } = await import('../services/my-ai/my-ai-economy.js');
+    const { grantFrom } = await import('../services/my-ai/my-ai-economy.js');
+    await publishRuleset({ offer: { minutes: 1440 } });
+    const economy = await readMyAiEconomy(ctx.db, { enabled: true });
+    const grant = grantFrom(economy, new Date());
+    expect(grant!.durationMinutes).toBe(1440);
+  });
+
+  it('stores an awkward window without snapping it to the hour', async () => {
+    const { readMyAiEconomy, grantFrom } = await import('../services/my-ai/my-ai-economy.js');
+    /*
+     * A new VERSION each time, not a delete: a published ruleset cannot be
+     * deleted, which is the audit rule that makes "what was on offer when she
+     * was made" answerable. `readMyAiEconomy` reads the newest.
+     */
+    for (const [i, minutes] of [1, 29, 37, 90, 1_501, 4_320].entries()) {
+      await publishRuleset({ offer: { minutes }, version: i + 1 });
+      const economy = await readMyAiEconomy(ctx.db, { enabled: true });
+      const grant = grantFrom(economy, new Date());
+      expect(grant!.durationMinutes).toBe(minutes);
+      // And the deadline still agrees with it, to the millisecond.
+      const madeAt = new Date();
+      const again = grantFrom(economy, madeAt);
+      expect(again!.expiresAt.getTime() - madeAt.getTime()).toBe(minutes * 60 * 1000);
+    }
+  });
+
+  it('writes it onto her, beside the deadline it produced', async () => {
+    await publishRuleset({ offer: { minutes: 90 } });
+    const me = await account(0);
+    const madeAt = new Date();
+    const her = await companion(me.id, {
+      grant: { durationMinutes: 90, expiresAt: new Date(madeAt.getTime() + 90 * 60 * 1000) },
+    });
+    expect(await minutesOn(her.id)).toBe(90);
+    // The two agree, which is what makes the stored number trustworthy -- but
+    // the stored number is what is reported, not this subtraction.
+    const grant = await grantOf(her.id);
+    expect(grant.expires!.getTime() - madeAt.getTime()).toBe(90 * 60 * 1000);
+  });
+
+  it('reports it on the wire, so no client has to subtract anything', async () => {
+    await publishRuleset({ offer: { minutes: 90 } });
+    const me = await account(0);
+    const her = await companion(me.id, { grant: { durationMinutes: 90 } });
+    const { toWire } = await import('../services/my-ai/my-ai-service.js');
+    const wire = toWire(await ctx.db
+      .select()
+      .from(userCompanions)
+      .where(eq(userCompanions.id, her.id))
+      .then((r) => r[0]!));
+    expect(wire.offer!.durationMinutes).toBe(90);
+  });
+
+  it('withholds the whole offer rather than a duration nobody configured', async () => {
+    const me = await account(0);
+    const her = await companion(me.id, { grant: null });
+    const { toWire } = await import('../services/my-ai/my-ai-service.js');
+    const wire = toWire(await ctx.db
+      .select()
+      .from(userCompanions)
+      .where(eq(userCompanions.id, her.id))
+      .then((r) => r[0]!));
+    expect(wire.offer).toBeNull();
+  });
+
+  it('will not store half a set of terms', async () => {
+    const me = await account(0);
+    /*
+     * The database refuses a grant with a deadline but no duration. An offer
+     * is a set of terms and half a set is a bug, not a weaker offer -- which
+     * is what makes the wire's non-null check safe rather than hopeful.
+     */
+    await expect(
+      q(
+        `INSERT INTO user_companions
+           (user_id, name, age, voice, attributes, status, offer_key,
+            offer_ruleset_version, offer_expires_at, offer_photos_remaining, offer_credit_cost)
+         VALUES ($1, 'Half', 24, 'Serena', '{}', 'ready', 'welcome_wardrobe', 1, now(), 1, 0)`,
+        [me.id],
+      ),
+    ).rejects.toThrow();
+  });
+});
 
 /** Her grant as it stands now: what is left, and when it ends. */
 const grantOf = async (companionId: string) => {
@@ -845,7 +1242,12 @@ describe('what the client is told about the offer', () => {
     const body = res.json<{
       companions: {
         id: string;
-        offer: { expiresAt: string; photosRemaining: number; creditCost: number } | null;
+        offer: {
+          expiresAt: string;
+          durationMinutes: number;
+          photosRemaining: number;
+          creditCost: number;
+        } | null;
         photoCredits: number | null;
       }[];
       serverTime: string;
@@ -853,6 +1255,8 @@ describe('what the client is told about the offer', () => {
 
     expect(body.companions[0]!.offer).toEqual({
       expiresAt: her.offerExpiresAt!.toISOString(),
+      // Reported from her grant, so the introduction needs no arithmetic.
+      durationMinutes: 1440,
       photosRemaining: 1,
       creditCost: 0,
     });
@@ -965,6 +1369,7 @@ describe('how many companions one account may hold', () => {
       url: '/api/my-ai',
       cookies: me.cookies,
       payload: {
+        requestKey: randomUUID(),
         name: 'Third',
         age: 24,
         voice: 'Serena',
@@ -998,6 +1403,7 @@ describe('how many companions one account may hold', () => {
       method: 'POST',
       url: '/api/my-ai',
       cookies: me.cookies,
+      // No key either, which is one more reason this is an invalid draft.
       payload: { name: 'Fourth' },
     });
     // Refused for being an incomplete draft, NOT for the count.
@@ -1015,6 +1421,7 @@ describe('creating a companion', () => {
       url: '/api/my-ai',
       cookies: me.cookies,
       payload: {
+        requestKey: randomUUID(),
         name: 'Nadia',
         age: 24,
         voice: 'Serena',

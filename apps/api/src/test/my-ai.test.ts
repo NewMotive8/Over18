@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -31,6 +32,19 @@ import {
  * directly — which is also how the ownership checks get tested without
  * spending money at OhAPI to produce a fixture.
  */
+
+/**
+ * One tap's worth of request: the draft plus a fresh key.
+ *
+ * A NEW key each call, because that is what a new tap produces. Reusing one
+ * would make the second request a replay of the first -- correct behaviour,
+ * and the wrong thing to exercise in a test about anything else.
+ */
+const tap = (over: Record<string, unknown> = {}) => ({
+  ...VALID_DRAFT,
+  requestKey: randomUUID(),
+  ...over,
+});
 
 const VALID_DRAFT: MyAiDraft = {
   ethnicity: 'latina',
@@ -185,7 +199,7 @@ describe('a companion belongs to exactly one account', () => {
       method: 'POST',
       url: `/api/my-ai/${hers.id}/photos`,
       cookies: alice,
-      payload: { prompt: 'In a red dress', style: 'glam' },
+      payload: { prompt: 'In a red dress', style: 'glam', requestKey: randomUUID() },
     });
     expect(photo.statusCode).not.toBe(202);
     expect([409, 503]).toContain(photo.statusCode);
@@ -303,7 +317,7 @@ describe('what the client is told about her', () => {
 
 describe('creating one', () => {
   it('requires a session', async () => {
-    const res = await on.app.inject({ method: 'POST', url: '/api/my-ai', payload: VALID_DRAFT });
+    const res = await on.app.inject({ method: 'POST', url: '/api/my-ai', payload: tap() });
     expect(res.statusCode).toBe(401);
   });
 
@@ -316,7 +330,7 @@ describe('creating one', () => {
       method: 'POST',
       url: '/api/my-ai',
       cookies: alice,
-      payload: { ...VALID_DRAFT, breasts: 'enormous', age: 19 },
+      payload: tap({ breasts: 'enormous', age: 19 }),
     });
     expect(res.statusCode).toBe(400);
     const body = res.json<{ error: string; fields: string[] }>();
@@ -342,14 +356,14 @@ describe('creating one', () => {
       method: 'POST',
       url: '/api/my-ai',
       cookies: alice,
-      payload: VALID_DRAFT,
+      payload: tap(),
     });
     expect(res.statusCode).toBe(503);
     expect(res.json<{ error: string }>().error).toBe('my_ai_unavailable');
   });
 
   it('writes nothing when it refuses', async () => {
-    await on.app.inject({ method: 'POST', url: '/api/my-ai', cookies: alice, payload: VALID_DRAFT });
+    await on.app.inject({ method: 'POST', url: '/api/my-ai', cookies: alice, payload: tap() });
     const { rows } = await on.pool.query('SELECT count(*)::int AS n FROM user_companions');
     expect(rows[0].n).toBe(0);
   });
@@ -589,7 +603,7 @@ describe('asking for another photo', () => {
       method: 'POST',
       url: `/api/my-ai/${hers.id}/photos`,
       cookies: alice,
-      payload: { prompt: '', style: 'cinematic' },
+      payload: { prompt: '', style: 'cinematic', requestKey: randomUUID() },
     });
     expect(res.statusCode).toBe(400);
     const body = res.json<{ error: string; fields: string[] }>();
@@ -603,7 +617,7 @@ describe('asking for another photo', () => {
       method: 'POST',
       url: `/api/my-ai/${hers.id}/photos`,
       cookies: alice,
-      payload: { prompt: 'In a red bikini by the pool', style: 'glam' },
+      payload: { prompt: 'In a red bikini by the pool', style: 'glam', requestKey: randomUUID() },
     });
     expect(res.statusCode).toBe(503);
   });
@@ -614,7 +628,7 @@ describe('asking for another photo', () => {
       method: 'POST',
       url: `/api/my-ai/${hers.id}/photos`,
       cookies: alice,
-      payload: { prompt: 'In a red bikini by the pool', style: 'glam' },
+      payload: { prompt: 'In a red bikini by the pool', style: 'glam', requestKey: randomUUID() },
     });
     const { rows } = await on.pool.query('SELECT count(*)::int AS n FROM user_companion_photos');
     expect(rows[0].n).toBe(0);
@@ -993,7 +1007,7 @@ describe('dressing her', () => {
       method: 'POST',
       url: `/api/my-ai/${hers.id}/photos`,
       cookies: alice,
-      payload: { outfit: 'spacesuit', style: 'glam' },
+      payload: { outfit: 'spacesuit', style: 'glam', requestKey: randomUUID() },
     });
     expect(res.statusCode).toBe(400);
     expect(res.json<{ fields: string[] }>().fields).toContain('outfit');
@@ -1011,7 +1025,7 @@ describe('dressing her', () => {
       method: 'POST',
       url: `/api/my-ai/${hers.id}/photos`,
       cookies: alice,
-      payload: { outfit: 'bikini', prompt: 'In a ballgown at the opera', style: 'glam' },
+      payload: { outfit: 'bikini', prompt: 'In a ballgown at the opera', style: 'glam', requestKey: randomUUID() },
     });
     expect(res.statusCode).toBe(400);
     const { fields } = res.json<{ fields: string[] }>();
@@ -1027,7 +1041,7 @@ describe('dressing her', () => {
       method: 'POST',
       url: `/api/my-ai/${hers.id}/photos`,
       cookies: alice,
-      payload: { style: 'glam' },
+      payload: { style: 'glam', requestKey: randomUUID() },
     });
     expect(res.statusCode).toBe(400);
   });
@@ -1071,7 +1085,7 @@ describe('dressing her', () => {
       method: 'POST',
       url: `/api/my-ai/${hers.id}/photos`,
       cookies: bob,
-      payload: { outfit: 'bikini', style: 'glam' },
+      payload: { outfit: 'bikini', style: 'glam', requestKey: randomUUID() },
     });
 
     /*

@@ -231,7 +231,7 @@ describe('My AI pricing', () => {
       const routes = read('../routes/my-ai.ts');
       const photos = read('../services/my-ai/my-ai-photos.ts');
       // One transaction around the money and the row.
-      expect(routes).toContain('await inGenerationSlot(db, request.currentUser!.id, async (tx) => {');
+      expect(routes).toContain('await inGenerationSlot<PhotoSlot>(');
       expect(routes).toContain('await chargePhoto(tx,');
       expect(routes).toContain('await createPhoto(tx,');
       expect(photos).toContain('return inAccountSlot(db, {');
@@ -276,7 +276,7 @@ describe('My AI pricing', () => {
 
     it('refuses the duplicate tap before it takes any money', () => {
       const routes = read('../routes/my-ai.ts');
-      const slotCall = routes.indexOf('await inGenerationSlot(');
+      const slotCall = routes.indexOf('await inGenerationSlot<PhotoSlot>(');
       const charge = routes.indexOf('await chargePhoto(tx,');
       // The photo flow's own refusal, which is the SECOND `already_generating`
       // in this file -- the first belongs to making a companion.
@@ -285,6 +285,91 @@ describe('My AI pricing', () => {
       // The charge sits inside the slot, so `busy` is answered without it.
       expect(charge).toBeGreaterThan(slotCall);
       expect(charge).toBeLessThan(busy);
+    });
+
+    /*
+     * == A RETRY IS ANSWERED, NOT REFUSED AND NOT RECHARGED ==
+     *
+     * The order inside the lock is the whole guarantee: the key is looked up
+     * FIRST, so a retry that arrives while its own original is still running
+     * gets that render rather than a 409, and one that arrives after it
+     * finished gets the finished photograph rather than a second purchase.
+     */
+    it('looks the key up before the busy check, and before the money', () => {
+      const slot = read('../services/my-ai/my-ai-slot.ts');
+      expect(slot.indexOf('await input.replay(tx)')).toBeLessThan(
+        slot.indexOf('await input.busy(tx)'),
+      );
+      expect(slot.indexOf('await input.busy(tx)')).toBeLessThan(slot.indexOf('await input.run(tx)'));
+
+      const routes = read('../routes/my-ai.ts');
+      // Both flows pass a replay, or the key buys nothing.
+      expect(routes).toContain('photoByRequestKey(tx, companion.id, photoRequestKey)');
+      expect(routes).toContain("companionByRequestKey(tx, request.currentUser!.id, requestKey)");
+    });
+
+    it('hands the client key to the paid-action framework, not a fresh one', () => {
+      const charging = read('../services/my-ai/my-ai-charging.ts');
+      // One key for both prices: a retry must replay however the first attempt
+      // was paid for, so the key cannot encode "offer" or "paid".
+      expect(charging).toContain('const actionKey = `my-ai-photo:${input.companionId}:${input.requestKey ?? randomUUID()}`');
+      expect(charging).toContain('idempotencyKey: actionKey');
+      expect(charging).toContain('`my-ai-companion:${userId}:${requestKey ?? randomUUID()}`');
+      // And the old per-call UUID is gone from the photo path.
+      expect(charging).not.toContain('idempotencyKey: `my-ai-photo:${input.companionId}:${randomUUID()}`');
+    });
+
+    it('starts no render for a request it is replaying', () => {
+      const routes = read('../routes/my-ai.ts');
+      /*
+       * The reply comes back before `runPhotoGeneration` / `runGeneration` is
+       * reached. Starting one would bill the provider a second time for a
+       * photograph the customer asked for once -- and, for a companion, could
+       * overwrite a portrait her owner already has.
+       */
+      const photoReplay = routes.indexOf('my-ai: replayed a photo request');
+      const photoRun = routes.indexOf('void runPhotoGeneration(');
+      expect(photoReplay).toBeGreaterThan(-1);
+      expect(photoReplay).toBeLessThan(photoRun);
+
+      const companionReplay = routes.indexOf('my-ai: replayed a companion request');
+      const companionRun = routes.indexOf('void runGeneration(');
+      expect(companionReplay).toBeGreaterThan(-1);
+      expect(companionReplay).toBeLessThan(companionRun);
+    });
+
+    it('refuses a request with no key rather than charging it', () => {
+      const routes = read('../routes/my-ai.ts');
+      /*
+       * A client that cannot be asked to mint a key cannot be promised that
+       * its retries are free, so an absent key is a 400 beside the rest of the
+       * validation -- not a silent fall back to the old behaviour.
+       */
+      expect(routes).toContain('myAiRequestKeyProblem(');
+      expect(routes).toContain('if (keyProblem) problems.push(keyProblem)');
+      expect(routes).toContain('if (photoKeyProblem) problems.push(photoKeyProblem)');
+
+      // Validated before the charge, on both flows.
+      const photoKey = routes.indexOf('const photoRequestKey =');
+      expect(photoKey).toBeLessThan(routes.indexOf('await chargePhoto(tx,'));
+      const createKey = routes.indexOf('const requestKey =');
+      expect(createKey).toBeLessThan(routes.indexOf('await chargeCompanionCreation('));
+    });
+
+    it('stores the key on the row, and lets the database have the last word', () => {
+      const photos = read('../services/my-ai/my-ai-photos.ts');
+      const service = read('../services/my-ai/my-ai-service.ts');
+      const schema = read('../db/schema.ts');
+      expect(photos).toContain('requestKey: input.requestKey ?? null');
+      expect(service).toContain('requestKey: requestKey ?? null');
+      /*
+       * The lookup can be raced. The unique index cannot, which is what makes
+       * "one tap, one photograph" true rather than likely. Partial, so the
+       * rows that predate the key do not all collide with one another.
+       */
+      expect(schema).toContain("uniqueIndex('user_companion_photos_request_key_idx')");
+      expect(schema).toContain("uniqueIndex('user_companions_request_key_idx')");
+      expect(schema).toContain('sql`request_key IS NOT NULL`');
     });
 
     it('charges only after ownership and readiness are settled', () => {

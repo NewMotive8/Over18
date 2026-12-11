@@ -401,6 +401,20 @@ export interface MyAiCompanion {
    */
   offer: {
     expiresAt: string;
+    /**
+     * HOW LONG THE WINDOW WAS, exactly as the operator configured it.
+     *
+     * Sent because it CANNOT be worked out from what is here. Subtracting her
+     * creation time from the deadline looks like the duration and is not: the
+     * grant is stamped when her render finishes, not when the row is made, so
+     * the difference carries however long the provider took that day. Clients
+     * used to round the result to the nearest hour, which turned a 90-minute
+     * window into "2 hours" and a 30-minute one into "1 hour".
+     *
+     * So it is stored on her grant at the moment it is made, and reported
+     * here. No client infers, snaps or tolerates anything.
+     */
+    durationMinutes: number;
     /** How many promotional photographs are left on it. Always 1 or more here. */
     photosRemaining: number;
     /** What each costs while it runs. Zero is the usual value, not the only one. */
@@ -710,6 +724,38 @@ export function myAiPhotoProblems(input: {
 }
 
 /* ------------------------------------------------------------------ *
+ * The key that makes a retry safe
+ * ------------------------------------------------------------------ */
+
+/** The paid-action framework's own ceiling, which this key is handed to. */
+export const MY_AI_REQUEST_KEY_MAX = 200;
+
+/**
+ * ONE KEY PER TAP, MINTED BY THE CLIENT.
+ *
+ * A render costs real money at the provider, so a request that arrives twice
+ * must be recognised as the same request -- including when the first one
+ * already finished and the customer's phone is simply retrying a response it
+ * never saw. The server cannot tell that apart from a second, genuine
+ * photograph of her in the same dress: both are the same user, companion and
+ * outfit, moments apart. Only the client knows it is the same tap.
+ *
+ * So the client mints a key when the customer commits and sends that same key
+ * on every retry of that one request. A new tap mints a new key, which is why
+ * this must never be derived from the request's contents.
+ *
+ * Format is deliberately loose -- any non-blank text within the framework's
+ * limit -- because it is an opaque token, and prescribing UUIDs here would
+ * only invite a client to fake one badly.
+ */
+export function myAiRequestKeyProblem(key: unknown): string | null {
+  if (typeof key !== 'string') return 'requestKey';
+  const trimmed = key.trim();
+  if (trimmed.length === 0 || trimmed.length > MY_AI_REQUEST_KEY_MAX) return 'requestKey';
+  return null;
+}
+
+/* ------------------------------------------------------------------ *
  * Talking to her
  * ------------------------------------------------------------------ */
 
@@ -787,6 +833,28 @@ export function formatCountdown(ms: number): string {
   const seconds = total % 60;
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+}
+
+/**
+ * The configured window, in words, losing nothing.
+ *
+ * Every part that is there is said: 90 minutes reads "1 hour 30 minutes", not
+ * "2 hours". Parts that are zero are left out, so the ordinary 1440 reads
+ * "1 day" rather than "1 day 0 hours 0 minutes". Nothing is rounded, floored
+ * or clamped -- if an operator configures 37 minutes, the customer is promised
+ * 37 minutes.
+ */
+export function myAiOfferDuration(minutes: number): string {
+  if (!Number.isFinite(minutes) || minutes <= 0) return '';
+  const whole = Math.trunc(minutes);
+  const days = Math.floor(whole / 1440);
+  const hours = Math.floor((whole % 1440) / 60);
+  const mins = whole % 60;
+  const parts: string[] = [];
+  if (days > 0) parts.push(`${days} ${days === 1 ? 'day' : 'days'}`);
+  if (hours > 0) parts.push(`${hours} ${hours === 1 ? 'hour' : 'hours'}`);
+  if (mins > 0) parts.push(`${mins} ${mins === 1 ? 'minute' : 'minutes'}`);
+  return parts.join(' ');
 }
 
 /**

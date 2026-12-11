@@ -200,6 +200,15 @@ export interface OfferGrant {
   offerKey: string;
   rulesetVersion: number;
   expiresAt: Date;
+  /**
+   * The configured window, carried through UNCHANGED.
+   *
+   * Stored alongside the deadline because it cannot be recovered from it: the
+   * stamp happens when her render finishes, so the gap between her row and her
+   * deadline is the window plus the provider's time that day. Clients used to
+   * round that gap to the nearest hour and call it the duration.
+   */
+  durationMinutes: number;
   photosRemaining: number;
   creditCost: number;
 }
@@ -218,6 +227,9 @@ export function grantFrom(economy: MyAiEconomy, madeAt: Date): OfferGrant | null
     offerKey: WELCOME_OFFER_KEY,
     rulesetVersion: economy.rulesetVersion,
     expiresAt: new Date(madeAt.getTime() + terms.durationMinutes * 60 * 1000),
+    // Exactly as configured. Not re-derived from `expiresAt`, which is the
+    // same number only until somebody changes how the deadline is computed.
+    durationMinutes: terms.durationMinutes,
     photosRemaining: terms.photoCount,
     creditCost: terms.creditCost,
   };

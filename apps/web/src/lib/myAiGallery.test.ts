@@ -123,11 +123,29 @@ describe('the invitation', () => {
     expect(page).not.toContain('redeem');
   });
 
-  it('says how long the offer runs from her own grant, not from a constant', () => {
+  /*
+   * This used to assert the OPPOSITE -- that the popup subtracted her creation
+   * time from the deadline and divided by an hour. That arithmetic looked like
+   * the duration and was not: the grant is stamped when her render finishes,
+   * so it also carried the provider's time that day, and rounding to the
+   * nearest hour hid the error on a 24-hour window while breaking a 90-minute
+   * one. The server stores the configured duration now, so the popper reads it.
+   */
+  it('says how long the offer runs by reading her grant, not by deriving it', () => {
     const page = intro();
-    expect(page).toContain('companion.offer.expiresAt');
-    expect(page).toContain('companion.createdAt');
-    expect(page).toContain('3_600_000');
+    expect(page).toContain('companion.offer.durationMinutes');
+    expect(page).toContain('myAiOfferDuration(');
+  });
+
+  it('does no arithmetic on the deadline at all', () => {
+    const page = intro();
+    // No inference...
+    expect(page).not.toContain('companion.createdAt');
+    // ...no snapping to the hour...
+    expect(page).not.toContain('3_600_000');
+    expect(page).not.toContain('Math.round');
+    // ...and no floor that promises an hour the offer never had.
+    expect(page).not.toContain('Math.max(');
   });
 
   it('explains that a gallery exists, which is the other half of its job', () => {

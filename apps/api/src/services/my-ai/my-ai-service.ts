@@ -123,10 +123,19 @@ export function toWire(
       row.offerExpiresAt !== null &&
       row.offerPhotosRemaining !== null &&
       row.offerCreditCost !== null &&
+      row.offerDurationMinutes !== null &&
       row.offerPhotosRemaining > 0 &&
       row.offerExpiresAt.getTime() > now.getTime()
         ? {
             expiresAt: row.offerExpiresAt.toISOString(),
+            /*
+             * Reported from her row, so no client has to subtract anything.
+             * The database's all-or-none check makes this non-null whenever
+             * the rest of the grant is, and it is tested for explicitly above
+             * rather than defaulted -- a duration nobody configured would be a
+             * promise nobody made.
+             */
+            durationMinutes: row.offerDurationMinutes,
             photosRemaining: row.offerPhotosRemaining,
             creditCost: row.offerCreditCost,
           }
@@ -171,10 +180,30 @@ export async function getCompanion(
  * nothing — and if the process dies mid-generation we know she was in flight
  * rather than losing her entirely.
  */
+/**
+ * The companion this key already made, or null if it is a new request.
+ *
+ * Checked before she is charged for or built, and backed by a unique index so
+ * the answer holds even if the check is raced.
+ */
+export async function companionByRequestKey(
+  db: Db,
+  userId: string,
+  requestKey: string,
+): Promise<UserCompanionRow | null> {
+  const [row] = await db
+    .select()
+    .from(userCompanions)
+    .where(and(eq(userCompanions.userId, userId), eq(userCompanions.requestKey, requestKey)))
+    .limit(1);
+  return row ?? null;
+}
+
 export async function createCompanion(
   db: Db,
   userId: string,
   draft: MyAiDraft,
+  requestKey?: string | null,
 ): Promise<UserCompanionRow> {
   const {
     name, age, voice,
@@ -193,6 +222,9 @@ export async function createCompanion(
         ethnicity, hairColour, hairStyle, eyeColour,
         figure, breasts, butt, personality, relationship, job, interests,
       },
+      // The tap she came from, so a retry of it finds her rather than building
+      // a second companion and charging for her.
+      requestKey: requestKey ?? null,
       status: 'generating',
     })
     .returning();
@@ -448,6 +480,7 @@ export async function runGeneration(deps: GenerationDeps, companionId: string): 
         offerKey: grant?.offerKey ?? null,
         offerRulesetVersion: grant?.rulesetVersion ?? null,
         offerExpiresAt: grant?.expiresAt ?? null,
+        offerDurationMinutes: grant?.durationMinutes ?? null,
         offerPhotosRemaining: grant?.photosRemaining ?? null,
         offerCreditCost: grant?.creditCost ?? null,
         errorMessage: null,

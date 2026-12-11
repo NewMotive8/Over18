@@ -3743,6 +3743,20 @@ export const userCompanions = pgTable(
      */
     offerPhotosRemaining: integer('offer_photos_remaining'),
     offerCreditCost: integer('offer_credit_cost'),
+    /*
+     * HOW LONG THE WINDOW WAS, as configured. Part of the same set of terms,
+     * so it is covered by the all-or-none check below.
+     *
+     * Stored rather than derived because the deadline alone does not carry it:
+     * the grant is stamped when her render finishes, so `offer_expires_at`
+     * minus `created_at` is the window PLUS however long the provider took.
+     */
+    offerDurationMinutes: integer('offer_duration_minutes'),
+    /*
+     * The client's key for the one tap that made her, or null for a companion
+     * made before this existed. See the unique index below.
+     */
+    requestKey: text('request_key'),
 
     /*
      * HER FACE, when her owner has chosen one.
@@ -3772,7 +3786,7 @@ export const userCompanions = pgTable(
       .where(sql`offer_photos_remaining > 0`),
     check(
       'user_companions_offer_whole',
-      sql`(${t.offerKey} IS NULL AND ${t.offerRulesetVersion} IS NULL AND ${t.offerExpiresAt} IS NULL AND ${t.offerPhotosRemaining} IS NULL AND ${t.offerCreditCost} IS NULL) OR (${t.offerKey} IS NOT NULL AND ${t.offerRulesetVersion} IS NOT NULL AND ${t.offerExpiresAt} IS NOT NULL AND ${t.offerPhotosRemaining} IS NOT NULL AND ${t.offerCreditCost} IS NOT NULL)`,
+      sql`(${t.offerKey} IS NULL AND ${t.offerRulesetVersion} IS NULL AND ${t.offerExpiresAt} IS NULL AND ${t.offerPhotosRemaining} IS NULL AND ${t.offerCreditCost} IS NULL AND ${t.offerDurationMinutes} IS NULL) OR (${t.offerKey} IS NOT NULL AND ${t.offerRulesetVersion} IS NOT NULL AND ${t.offerExpiresAt} IS NOT NULL AND ${t.offerPhotosRemaining} IS NOT NULL AND ${t.offerCreditCost} IS NOT NULL AND ${t.offerDurationMinutes} IS NOT NULL)`,
     ),
     check(
       'user_companions_offer_photos_remaining',
@@ -3781,6 +3795,23 @@ export const userCompanions = pgTable(
     check(
       'user_companions_offer_credit_cost',
       sql`${t.offerCreditCost} IS NULL OR ${t.offerCreditCost} >= 0`,
+    ),
+    check(
+      'user_companions_offer_duration',
+      sql`${t.offerDurationMinutes} IS NULL OR ${t.offerDurationMinutes} > 0`,
+    ),
+    /*
+     * ONE COMPANION PER KEY, PER CUSTOMER -- enforced here rather than trusted
+     * to the lookup that precedes the insert, because that lookup can be
+     * raced and this cannot. Partial: every row made before this existed has
+     * no key, and NULLs would collide with one another otherwise.
+     */
+    uniqueIndex('user_companions_request_key_idx')
+      .on(t.userId, t.requestKey)
+      .where(sql`request_key IS NOT NULL`),
+    check(
+      'user_companions_request_key_len',
+      sql`${t.requestKey} IS NULL OR (length(${t.requestKey}) BETWEEN 1 AND 200)`,
     ),
     /*
      * 21, not 18. The platform's floor is 18, but the provider that renders
@@ -3861,6 +3892,16 @@ export const userCompanionPhotos = pgTable(
      */
     offerClaim: boolean('offer_claim').notNull().default(false),
 
+    /*
+     * The client's key for the one tap that asked for this photograph.
+     *
+     * This is what makes a retry safe after the first request has already
+     * FINISHED, which no lock can do: by then nothing is in flight to collide
+     * with, and a second genuine photograph of her in the same dress is a
+     * legitimate thing to want. Only the client knows it was one tap.
+     */
+    requestKey: text('request_key'),
+
     status: userCompanionStatus('status').notNull().default('generating'),
 
     /** The provider's async job id, kept only so an in-flight one can be polled. */
@@ -3878,7 +3919,17 @@ export const userCompanionPhotos = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index('user_companion_photos_companion_created_idx').on(t.companionId, t.createdAt)],
+  (t) => [
+    index('user_companion_photos_companion_created_idx').on(t.companionId, t.createdAt),
+    // One photograph per key, per companion. See `requestKey` above.
+    uniqueIndex('user_companion_photos_request_key_idx')
+      .on(t.companionId, t.requestKey)
+      .where(sql`request_key IS NOT NULL`),
+    check(
+      'user_companion_photos_request_key_len',
+      sql`${t.requestKey} IS NULL OR (length(${t.requestKey}) BETWEEN 1 AND 200)`,
+    ),
+  ],
 );
 
 export type UserCompanionPhotoRow = typeof userCompanionPhotos.$inferSelect;

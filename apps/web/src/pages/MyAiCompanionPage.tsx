@@ -8,6 +8,7 @@ import {
   type ServerClock,
 } from '@over18/shared';
 import { ApiRequestError, myAiApi } from '../lib/api';
+import { MyAiRequestKeys } from '../lib/myAiRequestKey';
 import { absoluteMediaUrl, type CharacterMediaItem } from '../lib/media';
 import { useCustomerEconomy } from '../lib/customerEconomy.adapter';
 import CreatingPortrait from '../components/my-ai/CreatingPortrait';
@@ -120,6 +121,12 @@ export default function MyAiCompanionPage() {
 
   /** Set on unmount so a poll in flight cannot update a dead component. */
   const live = useRef(true);
+  /*
+   * Survives re-renders, so the key minted for a failed attempt is still
+   * there when the customer taps again. A ref and not state: nothing on
+   * screen depends on it, and a render per keystroke would be waste.
+   */
+  const requestKeys = useRef(new MyAiRequestKeys());
   useEffect(() => {
     live.current = true;
     return () => {
@@ -213,8 +220,16 @@ export default function MyAiCompanionPage() {
     setStarting(true);
     setNotice(null);
     setNoticeNeedsCredits(false);
+    /*
+     * The key for THIS tap, kept if the attempt fails so that tapping again
+     * replays the same request instead of paying for a second photograph.
+     * Retired below once the server has it.
+     */
+    const intent = `photo:${id}`;
+    const requestKey = requestKeys.current.take(intent);
     try {
-      await myAiApi.createPhoto(id, input);
+      await myAiApi.createPhoto(id, input, requestKey);
+      requestKeys.current.retire(intent);
       // Re-read rather than splicing the new one in: the gallery's order is
       // the server's, and guessing it here is how the two drift apart.
       await load();

@@ -97,6 +97,18 @@ cannot deadlock. Everything inside shares one transaction, so a failure rolls
 the charge back — which replaced a hand-written release that could be
 forgotten.
 
+## Corrections applied 2026-12-11 (second round)
+
+| # | Correction | Was | Now |
+|---|---|---|---|
+| X4 | Client-supplied idempotency keys | A fresh UUID per call defeated the paid-action framework's own replay, so a retry arriving after the first request finished was a second render and a second charge | The client mints one key per tap and repeats it on every attempt; the key is looked up under the account lock before the busy check and before the money, and a unique index backs it |
+| X5 | The offer duration is stored, not inferred | The grant held only the deadline, so the introduction subtracted her creation time and rounded to the nearest hour -- which also carried the provider's render time, and turned 90 minutes into "2 hours" | `offer_duration_minutes` is stored on the grant and reported on the wire; all inference, snapping and tolerance removed |
+
+Migration `0068_my_ai_request_keys`. Two notes for anyone writing the next one:
+the migration runner splits on semicolons, so no procedural blocks and no
+semicolons inside comments; and the client encoding is not UTF8 everywhere, so
+migrations stay plain ASCII (every earlier one already is).
+
 ## Still outstanding
 
 | # | Item | Owner | Note |
@@ -116,5 +128,5 @@ forgotten.
 - **Full API regression not re-run.** Per the agreed test cadence that happens
   once at a release gate, not per change. The My AI suites were run in full:
   **193 API + 124 web tests, all passing**, against a real Postgres, plus the
-  three adjacent economy suites (**154 tests**) because the corrections touch
-  the charging path.
+  three adjacent economy suites because the corrections touch the charging
+  path: **368 API + 2118 web tests, all passing**, against a real Postgres.

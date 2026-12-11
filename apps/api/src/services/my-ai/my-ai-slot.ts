@@ -34,6 +34,17 @@ import type { Db } from '../../db/client.js';
  * Everything `run` does shares the transaction, so a failure anywhere inside
  * it rolls the charge back too: Credits can never stay on hold against work
  * that was never recorded.
+ *
+ * ── A RETRY IS NOT A DUPLICATE ──────────────────────────────────────────────
+ *
+ * The lock stops two taps OVERLAPPING. It cannot help once the first request
+ * has finished: there is nothing in flight to collide with, and asking for a
+ * second photograph of her in the same dress is a legitimate thing to want.
+ *
+ * That is what `replay` is for. It runs FIRST, under the same lock, and when
+ * it finds the work this key already did it is returned as-is -- before the
+ * busy check, because a retry arriving while the original is still rendering
+ * must be answered with that render, not refused as a collision with itself.
  */
 export async function inAccountSlot<T>(
   db: Db,
@@ -41,17 +52,26 @@ export async function inAccountSlot<T>(
     /** What is being serialised — photographs and companions queue apart. */
     key: 'my-ai-photo' | 'my-ai-companion';
     userId: string;
+    /**
+     * The work this request's key already did, or null if it is new. Asked
+     * before `busy`, so a retry is answered rather than refused.
+     */
+    replay?: (tx: Db) => Promise<T | null>;
     /** Asked again under the lock. True means somebody else has the slot. */
     busy: (tx: Db) => Promise<boolean>;
     run: (tx: Db) => Promise<T>;
   },
-): Promise<{ busy: true } | { busy: false; value: T }> {
+): Promise<{ busy: true } | { busy: false; value: T; replayed: boolean }> {
   return db.transaction(async (outer) => {
     const tx = outer as unknown as Db;
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`${input.key}:${input.userId}`}, 0))`,
     );
+    if (input.replay) {
+      const already = await input.replay(tx);
+      if (already !== null) return { busy: false, value: already, replayed: true } as const;
+    }
     if (await input.busy(tx)) return { busy: true } as const;
-    return { busy: false, value: await input.run(tx) } as const;
+    return { busy: false, value: await input.run(tx), replayed: false } as const;
   });
 }
