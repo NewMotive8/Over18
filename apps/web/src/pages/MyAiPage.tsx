@@ -7,6 +7,7 @@ import {
   type ServerClock,
 } from '@over18/shared';
 import { ApiRequestError, myAiApi } from '../lib/api';
+import { MyAiRequestKeys } from '../lib/myAiRequestKey';
 import { MyAiSignInRequired } from '../lib/myAiDraft';
 import { useAuth } from '../auth/AuthContext';
 import CreateFlow from '../components/my-ai/CreateFlow';
@@ -74,6 +75,8 @@ export default function MyAiPage() {
 
   /** Set on unmount so a poll in flight cannot update a dead component. */
   const live = useRef(true);
+  /** See MyAiCompanionPage's. Holds this attempt's key across a failure. */
+  const requestKeys = useRef(new MyAiRequestKeys());
   useEffect(() => {
     live.current = true;
     return () => {
@@ -176,8 +179,15 @@ export default function MyAiPage() {
   }, [waiting]);
 
   const submit = async (draft: MyAiDraft) => {
+    /*
+     * One key for this attempt at making her, kept across a failure so that
+     * "try again" replays rather than building (and charging for) a second
+     * companion. Retired once the server has accepted her.
+     */
+    const requestKey = requestKeys.current.take('create');
     try {
-      const { companion } = await myAiApi.create(draft);
+      const { companion } = await myAiApi.create(draft, requestKey);
+      requestKeys.current.retire('create');
       // Straight onto the list, at the top, already counting. No handover
       // screen and nothing to dismiss.
       setCompanions((prev) => [companion, ...(prev ?? [])]);

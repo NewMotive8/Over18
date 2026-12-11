@@ -6,9 +6,12 @@ import {
   myAiDraftProblems,
   myAiMessageProblem,
   myAiPhotoProblems,
+  myAiRequestKeyProblem,
   type MyAiDraft,
 } from '@over18/shared';
 import type { Db } from '../db/client.js';
+import type { UserCompanionPhotoRow, UserCompanionRow } from '../db/schema.js';
+import type { PhotoCharge, PhotoChargeRefusal } from '../services/my-ai/my-ai-charging.js';
 import type { CommerceEnv, MyAiEnv } from '../env.js';
 import type { ReplyProvider } from '../services/character-reply.js';
 import { isInsideStorageRoot } from '../services/message-media-service.js';
@@ -18,24 +21,32 @@ import {
   toMessageWire,
 } from '../services/my-ai/my-ai-chat.js';
 import {
+  inGenerationSlot,
+  createPhoto,
+  photoByRequestKey,
   deletePhoto,
   getPhoto,
   listPhotos,
   referencePhoto,
   runPhotoGeneration,
-  startPhotoRender,
   toPhotoWire,
 } from '../services/my-ai/my-ai-photos.js';
-import { readMyAiEconomy } from '../services/my-ai/my-ai-charging.js';
+import {
+  chargeCompanionCreation,
+  chargePhoto,
+  readMyAiEconomy,
+} from '../services/my-ai/my-ai-charging.js';
 import { reseatFace, setProfilePhoto } from '../services/my-ai/my-ai-face.js';
+import { inAccountSlot } from '../services/my-ai/my-ai-slot.js';
 import { outfitPhotoPrompt } from '../services/my-ai/oh-mapping.js';
 import {
+  companionByRequestKey,
+  createCompanion,
   deleteCompanion,
   deletePortrait,
   getCompanion,
   listCompanions,
   runGeneration,
-  startCompanion,
   toWire,
 } from '../services/my-ai/my-ai-service.js';
 
@@ -121,6 +132,15 @@ export default async function myAiRoutes(
        * every test environment.
        */
       const problems = myAiDraftProblems(request.body ?? {});
+      /*
+       * THE KEY IS PART OF THE REQUEST, so a malformed one is a 400 beside the
+       * rest -- not a silent fall back to charging. A client that cannot be
+       * asked to mint a key cannot be promised that its retries are free.
+       */
+      const keyProblem = myAiRequestKeyProblem(
+        (request.body as { requestKey?: unknown } | null)?.requestKey,
+      );
+      if (keyProblem) problems.push(keyProblem);
       if (problems.length > 0) {
         return reply.code(400).send({
           error: 'invalid_draft',
@@ -128,6 +148,7 @@ export default async function myAiRoutes(
           fields: problems,
         });
       }
+      const requestKey = (request.body as { requestKey: string }).requestKey.trim();
 
       /*
        * ── HOW MANY COMPANIONS THIS ACCOUNT MAY HOLD ─────────────────────────
@@ -195,21 +216,77 @@ export default async function myAiRoutes(
        * the framework refuses an amount below 1, rightly, since a zero-Credit
        * hold is a no-op with a paper trail — so the number is checked here
        * and not just `ok`.
-       *
-       * The guard, the charge and the row are one atomic step inside
-       * `startCompanion`, under the same per-account lock the photograph path
-       * takes. Read-then-insert let two tabs past the one-at-a-time brake.
        */
-      const started = await startCompanion(db, opts.commerce, {
+      const draft = request.body as MyAiDraft;
+
+      /*
+       * THE SLOT, THE MONEY AND HER ROW, UNDER ONE LOCK -- exactly as a
+       * photograph is made. A second tap finds the slot held and is refused
+       * before it pays for anything, and a failure anywhere inside rolls the
+       * charge back with it.
+       */
+      type CompanionSlot =
+        | { ok: false; refused: { status: 402 | 503; error: string; message: string } }
+        | { ok: true; made: UserCompanionRow };
+
+      const slot = await inAccountSlot<CompanionSlot>(db, {
+        key: 'my-ai-companion',
         userId: request.currentUser!.id,
-        requestId: request.id,
-        draft: request.body as MyAiDraft,
-        chargeable: economy.creation.ok && economy.creation.credits > 0,
+        /*
+         * THE SAME TAP, ARRIVING TWICE. Answered with the companion it already
+         * made -- including long after it finished, which the lock cannot
+         * cover. Checked before the cap and the charge, so a retry can never
+         * be refused for a limit its own first attempt filled.
+         */
+        replay: async (tx) => {
+          const already = await companionByRequestKey(tx, request.currentUser!.id, requestKey);
+          return already ? { ok: true as const, made: already } : null;
+        },
+        busy: async (tx) =>
+          (await listCompanions(tx, request.currentUser!.id)).some(
+            (row) => row.status === 'generating',
+          ),
+        run: async (tx) => {
+          if (economy.creation.ok && economy.creation.credits > 0) {
+            const paid = await chargeCompanionCreation(
+              tx,
+              opts.commerce,
+              request.currentUser!.id,
+              request.id,
+              requestKey,
+            );
+            if (!paid.ok) return { ok: false as const, refused: paid };
+          }
+          return {
+            ok: true as const,
+            made: await createCompanion(tx, request.currentUser!.id, draft, requestKey),
+          };
+        },
       });
-      if (started.kind === 'refused') {
-        return reply.code(started.status).send({ error: started.error, message: started.message });
+
+      if (slot.busy) {
+        return reply.code(409).send({
+          error: 'already_generating',
+          message: 'One of your companions is still being created. Give her a moment.',
+        });
       }
-      const row = started.companion;
+      if (!slot.value.ok) {
+        const { status, error, message } = slot.value.refused;
+        return reply.code(status).send({ error, message });
+      }
+      const row = slot.value.made;
+
+      /*
+       * A REPLAY STARTS NOTHING. Her render is already running, or already
+       * finished -- either way the answer is her as she stands now, which is
+       * exactly what the original request would have returned. Starting a
+       * second one here would be the duplicate render this key exists to
+       * prevent, and would overwrite a portrait her owner may already have.
+       */
+      if (slot.replayed) {
+        request.log.info({ companionId: row.id }, 'my-ai: replayed a companion request');
+        return reply.code(202).send({ companion: toWire(row) });
+      }
 
       /*
        * DELIBERATELY NOT AWAITED. The response goes back now; the rendering
@@ -294,10 +371,7 @@ export default async function myAiRoutes(
    * the same one-at-a-time guard that creating a companion has, which is the
    * floor under a pricing decision rather than the decision itself.
    */
-  app.post<{
-    Params: { id: string };
-    Body: { prompt?: unknown; style?: unknown; requestKey?: unknown };
-  }>(
+  app.post<{ Params: { id: string }; Body: { prompt?: unknown; style?: unknown } }>(
     '/api/my-ai/:id/photos',
     { preHandler: app.requireAuth },
     async (request, reply) => {
@@ -310,6 +384,11 @@ export default async function myAiRoutes(
       // malformed request is malformed whether or not this environment can
       // render anything, so the contract does not change with deployment.
       const problems = myAiPhotoProblems(request.body ?? {});
+      // Part of the request, like the prompt. See the create route's note.
+      const photoKeyProblem = myAiRequestKeyProblem(
+        (request.body as { requestKey?: unknown } | null)?.requestKey,
+      );
+      if (photoKeyProblem) problems.push(photoKeyProblem);
       if (problems.length > 0) {
         return reply.code(400).send({
           error: 'invalid_photo_request',
@@ -317,6 +396,7 @@ export default async function myAiRoutes(
           fields: problems,
         });
       }
+      const photoRequestKey = (request.body as { requestKey: string }).requestKey.trim();
 
       if (!opts.myAi) {
         return reply.code(503).send({
@@ -343,9 +423,9 @@ export default async function myAiRoutes(
       }
 
       /*
-       * The one-at-a-time check happens inside `startPhotoRender`'s slot,
-       * where it is race-free. Asking here as well would only widen the
-       * window between the answer and the claim.
+       * The one-at-a-time check now happens INSIDE the slot below, where it
+       * is race-free. Checking here as well would only widen the window
+       * between the answer and the claim.
        */
 
       /*
@@ -361,82 +441,115 @@ export default async function myAiRoutes(
        * A typed description is sent as typed. `myAiPhotoProblems` has already
        * refused both at once, so exactly one of these holds.
        */
-      const body = request.body as {
-        prompt?: string;
-        style: string;
-        outfit?: string;
-        requestKey?: string;
-      };
+      const body = request.body as { prompt?: string; style: string; outfit?: string };
       const chosen = body.outfit;
 
       /*
-       * ── ONE AT A TIME, AND ONCE PER REQUEST ──────────────────────────────
+       * ── PAID FOR BEFORE THE PROVIDER IS CALLED ───────────────────────────
        *
-       * The guard, the pricing and the row are one atomic step now, taken
-       * under a per-account lock inside `startPhotoRender`. It used to be
-       * three statements here with nothing holding them together: two
-       * requests arriving at the same moment both read zero renders in
-       * flight, both passed, and both went to the provider -- the second one
-       * charged the ordinary price for a photograph nobody asked for.
+       * Her free window is tried first, so somebody inside it is never charged
+       * even with Credits to spare, and never refused for having none. Outside
+       * it, Credits are RESERVED here and consumed only when the photograph
+       * actually arrives -- a render that fails costs nothing, which is the
+       * one thing a customer would notice immediately if it were wrong.
        *
-       * `requestKey` names the INTENTION rather than the attempt, so a
-       * resubmission or a retried POST finds the photograph the first one
-       * made instead of buying another. A DIFFERENT key renders again, which
-       * is the point: somebody who wants a second photograph must be able to
-       * have one.
+       * Taken after the ownership, readiness and one-at-a-time checks, so none
+       * of those can refuse a request that has already moved money.
        */
-      const started = await startPhotoRender(db, opts.commerce, {
-        userId: request.currentUser!.id,
-        companionId: companion.id,
-        requestKey: typeof body.requestKey === 'string' ? body.requestKey : null,
-        requestId: request.id,
-        prompt: chosen
-          ? outfitPhotoPrompt({
-              outfit: chosen,
-              companionId: companion.id,
-              attributes: companion.attributes,
-            })
-          : body.prompt!,
-        style: body.style,
-        outfit: chosen ?? null,
-      });
+      /*
+       * ── THE SLOT, THE MONEY AND THE ROW, ALL UNDER ONE LOCK ──────────────
+       *
+       * A second tap arriving while this one is still deciding finds the slot
+       * held, and is answered `already_generating` without paying for
+       * anything. That is what makes a double tap cost one photograph instead
+       * of two: the refusal happens BEFORE the money, not after it.
+       *
+       * If anything in here throws, the transaction rolls the charge back
+       * with it, so no Credits stay on hold against a photograph that was
+       * never recorded.
+       */
+      type PhotoSlot =
+        | { ok: false; refused: PhotoChargeRefusal }
+        | { ok: true; made: UserCompanionPhotoRow; charge: PhotoCharge | null };
 
-      if (started.kind === 'refused') {
-        return reply.code(started.status).send({ error: started.error, message: started.message });
+      const slot = await inGenerationSlot<PhotoSlot>(
+        db,
+        request.currentUser!.id,
+        async (tx) => {
+        const charged = await chargePhoto(tx, opts.commerce, {
+          userId: request.currentUser!.id,
+          companionId: companion.id,
+          requestId: request.id,
+          requestKey: photoRequestKey,
+        });
+        if (!charged.ok) return { ok: false, refused: charged.refusal } as const;
+
+        const made = chosen
+          ? await createPhoto(tx, id, {
+              prompt: outfitPhotoPrompt({
+                outfit: chosen,
+                companionId: companion.id,
+                attributes: companion.attributes,
+              }),
+              style: body.style,
+              outfit: chosen,
+              offerClaim: charged.charge.kind === 'offer',
+            })
+          : await createPhoto(tx, id, {
+              prompt: body.prompt!,
+              style: body.style,
+              offerClaim: charged.charge.kind === 'offer',
+              requestKey: photoRequestKey,
+            });
+
+        return { ok: true, made, charge: charged.charge } as const;
+        },
+        /*
+         * THE SAME TAP, ARRIVING TWICE. Answered with the photograph it already
+         * commissioned -- whether that render is still running or finished
+         * minutes ago. Checked before the one-at-a-time rule, so a retry is
+         * never refused as a collision with its own original.
+         */
+        async (tx) => {
+          const already = await photoByRequestKey(tx, companion.id, photoRequestKey);
+          return already ? { ok: true as const, made: already, charge: null } : null;
+        },
+      );
+
+      if (slot.busy) {
+        return reply.code(409).send({
+          error: 'already_generating',
+          message: 'One photo is still being made. Give it a moment.',
+        });
       }
+      if (!slot.value.ok) {
+        const { status, error, message } = slot.value.refused;
+        return reply.code(status).send({ error, message });
+      }
+      const photo = slot.value.made;
 
       /*
-       * ALREADY HONOURED. The render this belongs to is running or finished,
-       * so nothing is started and nothing is charged -- the answer is simply
-       * the photograph that request produced. Logged because a replay is
-       * worth seeing in the record: it means a client retried, and a rate of
-       * them means something upstream is dropping responses.
+       * A REPLAY COMMISSIONS NOTHING. The render this key paid for is already
+       * running or already done; starting another would be the duplicate the
+       * key exists to prevent, and would bill the provider a second time for
+       * a photograph the customer asked for once.
        */
-      if (started.kind === 'replayed') {
-        request.log.info(
-          { photoId: started.photo.id, companionId: companion.id },
-          'my-ai: replayed a photo request rather than starting a second render',
-        );
-        return reply.code(202).send({ photo: toPhotoWire(started.photo) });
+      if (slot.replayed || slot.value.charge === null) {
+        request.log.info({ photoId: photo.id }, 'my-ai: replayed a photo request');
+        return reply.code(202).send({ photo: toPhotoWire(photo) });
       }
+      const charged = { charge: slot.value.charge };
 
       // Not awaited: the response goes back now and the work continues behind
       // it. `runPhotoGeneration` never throws.
       void runPhotoGeneration(
-        {
-          db,
-          env: opts.myAi,
-          storageDir,
-          log: request.log,
-          commerce: opts.commerce,
-          charge: started.charge,
-        },
-        started.photo.id,
+        { db, env: opts.myAi, storageDir, log: request.log, commerce: opts.commerce, charge: charged.charge },
+        photo.id,
       ).catch((cause) =>
         request.log.error({ cause: String(cause) }, 'my-ai photo generation escaped its handler'),
       );
 
-      return reply.code(202).send({ photo: toPhotoWire(started.photo) });
+      return reply.code(202).send({ photo: toPhotoWire(photo) });
     },
   );
 

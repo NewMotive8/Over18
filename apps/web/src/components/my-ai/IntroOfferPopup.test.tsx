@@ -44,7 +44,8 @@ const her = (over: Partial<MyAiCompanion> = {}): MyAiCompanion => {
     /*
      * The grant is stamped when the provider finishes saving her, so a real
      * 24-hour window measures a little over 24 hours from her row's creation.
-     * Carried here deliberately: the sentence must still read "24 hours".
+     * Carried here deliberately: the sentence must still read the CONFIGURED
+     * window, which `myAiOfferDuration` words as "1 day" for 1440 minutes.
      */
     offer: {
       expiresAt: new Date(madeAt.getTime() + 24 * HOUR + GRANT_LAG_MS).toISOString(),
@@ -106,7 +107,7 @@ describe('what the sheet promises while her welcome offer is open', () => {
   });
 
   it('reads the window off her grant rather than off a constant', () => {
-    expect(sheet(her())).toContain('Available for 24 hours');
+    expect(sheet(her())).toContain('Available for 1 day');
     const shorter = her();
     const madeAt = Date.parse(shorter.createdAt);
     expect(
@@ -169,9 +170,9 @@ describe('the countdown agrees with the duration beside it', () => {
     );
   };
 
-  it('states the configured 24 hours, not the 24:00:41 the grant measures', () => {
+  it('states the configured window, not the 24:00:41 the grant measures', () => {
     const html = atWorstInstant(24);
-    expect(html).toContain('Available for 24 hours');
+    expect(html).toContain('Available for 1 day');
     // The clock is the honest time to the grant's expiry, to the second.
     expect(html).toContain('24:00:41');
     // And the SENTENCE is not that number, which is the whole fix.
@@ -206,11 +207,15 @@ describe('the countdown agrees with the duration beside it', () => {
     }
   });
 
-  it('says nothing about the length for a grant that never recorded one', () => {
+  it('says an odd window exactly, rather than rounding it to something tidy', () => {
     /*
-     * Every grant made before the server stored the duration. The sentence is
-     * omitted rather than guessed, and the countdown still runs -- which is
-     * the backward-compatibility promise, rendered.
+     * REPLACES a test for a grant that had no recorded duration. That state
+     * is now unreachable: the duration joined the all-or-none check on the
+     * offer columns and existing grants were backfilled from the ruleset each
+     * was granted under, so an offer without one cannot be stored. What is
+     * worth pinning instead is the case the old arithmetic got wrong -- a
+     * window that is not a whole number of hours, which used to be rounded
+     * up into a promise the offer never made.
      */
     const madeAt = new Date('2026-12-11T09:00:00.000Z');
     vi.useFakeTimers();
@@ -219,16 +224,18 @@ describe('the countdown agrees with the duration beside it', () => {
       her({
         createdAt: madeAt.toISOString(),
         offer: {
-          expiresAt: new Date(madeAt.getTime() + 24 * HOUR).toISOString(),
-          durationMinutes: null,
+          expiresAt: new Date(madeAt.getTime() + 90 * 60 * 1_000).toISOString(),
+          durationMinutes: 90,
           photosRemaining: 1,
           creditCost: 0,
         },
       }),
     );
-    expect(html).not.toContain('Available for');
-    expect(html).toContain('24:00:00');
+    expect(html).toContain('Available for 1 hour 30 minutes');
+    expect(html).not.toContain('2 hours');
+    expect(html).toContain('01:30:00');
     expect(html).toContain('FREE');
+    vi.useRealTimers();
   });
 });
 

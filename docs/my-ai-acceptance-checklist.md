@@ -92,6 +92,12 @@ it is of. A duplicate tap must cost nothing at all.*
       original deadline (not a fresh 24 hours).
 - [ ] **Double-tap Create** on a new companion. Exactly **one** companion is
       made.
+- [ ] Start a photo, let it **finish**, then force your phone or browser to
+      resend that same request (airplane mode mid-request, then back on, or a
+      flaky connection). **No second photo, no second deduction.** This is the
+      case the one-at-a-time rule could not cover.
+- [ ] Then tap for a **genuinely new** photo in the same outfit. It **is** made
+      and **is** charged -- a duplicate guard must not block a real request.
 
 ## 7 · Admin — read-only configuration (3 min)
 
@@ -164,6 +170,39 @@ passing.** Each row names the guarantee and where it is proven.
 | The refused tap is refused **before** the money, so it costs nothing | ✅ *corrected* |
 | The refused tap does **not** spend her welcome photograph | ✅ *corrected* |
 | Two taps on **Create** → one companion, charged once | ✅ *new* |
+
+## Retries after the first request finished  *(new)*
+
+The client mints one key per tap and repeats it on every attempt. Driven
+against a real database.
+
+| Check | Result |
+|---|---|
+| Same key while the first is still rendering -> one photo, charged once | OK |
+| Same key **after** the first finished -> one photo, charged once | OK |
+| The retry is **answered** with the original, never refused as a collision | OK |
+| A **new** tap still buys a genuine second photo | OK |
+| A retry does not spend her welcome photograph twice | OK |
+| One paid action in the ledger, not two | OK |
+| Scoped per companion, so her sister is not mistaken for a retry | OK |
+| Scoped per customer, so two people may hold the same key | OK |
+| The **unique index** refuses a duplicate even if the lookup is raced | OK |
+| Unkeyed rows from before this existed do not collide | OK |
+| Making a companion: same key -> one companion, charged once | OK |
+| A request with **no** key is refused, not quietly charged | OK |
+| A replay starts **no** render, so the provider is billed once | OK |
+
+## The offer duration, stored not inferred  *(new)*
+
+| Check | Result |
+|---|---|
+| The configured minutes are stored on her grant | OK |
+| ...and reported on the wire, so no client subtracts anything | OK |
+| 1, 29, 37, 90, 1501 and 4320 minutes all stored exactly | OK |
+| The deadline still matches the duration to the millisecond | OK |
+| The introduction says "1 hour 30 minutes", not "2 hours" | OK |
+| No rounding, no flooring to an hour, no tolerance anywhere | OK |
+| Half a set of terms is refused by the database | OK |
 
 ## Concurrency — one at a time, per account  *(corrected)*
 

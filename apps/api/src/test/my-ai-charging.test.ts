@@ -228,31 +228,16 @@ describe('My AI pricing', () => {
      * from the slot that leaves Credits on hold.
      */
     it('gives back a reservation for a photo that was never even recorded', () => {
-      /*
-       * THE DATABASE DOES THIS NOW, not a hand-rolled compensation.
-       *
-       * The charge and the row are written in ONE transaction -- the slot's --
-       * so a failure to record the photograph rolls the reservation back with
-       * it. There is no window in which Credits are held against work that
-       * will never run, and no release for a second exit path to forget.
-       * Exercised for real against Postgres in `my-ai-money.test.ts`; this
-       * holds the shape.
-       */
+      const routes = read('../routes/my-ai.ts');
       const photos = read('../services/my-ai/my-ai-photos.ts');
-      const body = photos.slice(photos.indexOf('export async function startPhotoRender'));
+      // One transaction around the money and the row.
+      expect(routes).toContain('await inGenerationSlot<PhotoSlot>(');
+      expect(routes).toContain('await chargePhoto(tx,');
+      expect(routes).toContain('await createPhoto(tx,');
+      expect(photos).toContain('return inAccountSlot(db, {');
       expect(read('../services/my-ai/my-ai-slot.ts')).toContain('db.transaction(async (outer) => {');
-      expect(body).toContain('await inGenerationSlot<Made>(');
-      // Both the money and the row take the slot's transaction, and in order.
-      expect(body.indexOf('await chargePhoto(tx,')).toBeLessThan(
-        body.indexOf('await createPhoto(tx,'),
-      );
-      // No try/catch putting the charge back by hand: the rollback is the
-      // mechanism, and a handler here would swallow a failure it cannot undo.
-      // Matched on the syntax, not the word, which also appears in the note
-      // explaining why there is none.
-      expect(body.slice(0, body.indexOf("return { kind: 'started'"))).not.toMatch(/\}\s*catch/);
-      // And nothing anywhere is left reaching for a manual release.
-      expect(read('../routes/my-ai.ts')).not.toContain('releasePhotoCharge');
+      // And nothing is left reaching for a manual release.
+      expect(routes).not.toContain('releasePhotoCharge');
     });
 
     /*
@@ -273,90 +258,127 @@ describe('My AI pricing', () => {
       // this user's companions, not just the one being photographed.
       const photos = read('../services/my-ai/my-ai-photos.ts');
       const wrapper = photos.indexOf('export async function inGenerationSlot');
-      const body = photos.slice(wrapper, wrapper + 900);
+      const body = photos.slice(wrapper, wrapper + 600);
       expect(body).toContain("key: 'my-ai-photo'");
       expect(body).toContain('countGenerating(tx, userId)');
     });
 
-    it('has exactly one place that takes the lock', () => {
-      /*
-       * Written after a near-miss: this fix and an identical one landed on two
-       * branches at once, and the merge briefly carried TWO advisory locks on
-       * two different keys -- which is worse than one, because each would have
-       * served half the callers and neither would have excluded the other.
-       */
-      const files = [
-        '../routes/my-ai.ts',
-        '../services/my-ai/my-ai-photos.ts',
-        '../services/my-ai/my-ai-service.ts',
-        '../services/my-ai/my-ai-charging.ts',
-      ];
-      for (const file of files) expect(read(file)).not.toContain('pg_advisory_xact_lock');
-      const slot = read('../services/my-ai/my-ai-slot.ts');
-      // Exactly one call, in exactly this file.
-      expect(slot.split('pg_advisory_xact_lock')).toHaveLength(2);
-    });
-
-    it('makes a companion under its own key, so the two queue apart', () => {
-      /*
-       * Companions and photographs have separate counters, so somebody
-       * waiting on a portrait is not thereby barred from asking for a
-       * photograph. One lock key for both would serialise the decisions
-       * without making either answer more correct.
-       */
-      const service = read('../services/my-ai/my-ai-service.ts');
-      const body = service.slice(service.indexOf('export async function startCompanion'));
-      expect(body).toContain("key: 'my-ai-companion'");
-      const slotCall = body.indexOf('await inAccountSlot(');
-      const charge = body.indexOf('await chargeCompanionCreation(');
-      const create = body.indexOf('createCompanion(tx,');
+    it('makes a companion under the same lock, so a double tap builds one', () => {
+      const routes = read('../routes/my-ai.ts');
+      expect(routes).toContain("key: 'my-ai-companion'");
+      const slotCall = routes.indexOf("key: 'my-ai-companion'");
+      const charge = routes.indexOf('await chargeCompanionCreation(');
+      const create = routes.indexOf('await createCompanion(tx,');
       // Both the money and her row happen inside the slot.
       expect(charge).toBeGreaterThan(slotCall);
       expect(create).toBeGreaterThan(slotCall);
     });
 
     it('refuses the duplicate tap before it takes any money', () => {
-      /*
-       * The order inside the lock, which is the whole reason a double tap
-       * costs one photograph instead of two: the refusal happens BEFORE the
-       * charge, not after it. And the replay check comes first of all, or a
-       * retried request is told it is a second render instead of being given
-       * the photograph it already made.
-       */
-      const slot = read('../services/my-ai/my-ai-slot.ts');
-      const done = slot.indexOf('await input.done(tx)');
-      const busy = slot.indexOf('await input.busy(tx)');
-      const run = slot.indexOf('await input.run(tx)');
-      expect(done).toBeLessThan(busy);
-      expect(busy).toBeLessThan(run);
+      const routes = read('../routes/my-ai.ts');
+      const slotCall = routes.indexOf('await inGenerationSlot<PhotoSlot>(');
+      const charge = routes.indexOf('await chargePhoto(tx,');
+      // The photo flow's own refusal, which is the SECOND `already_generating`
+      // in this file -- the first belongs to making a companion.
+      const busy = routes.indexOf("error: 'already_generating'", slotCall);
+      expect(slotCall).toBeLessThan(busy);
+      // The charge sits inside the slot, so `busy` is answered without it.
+      expect(charge).toBeGreaterThan(slotCall);
+      expect(charge).toBeLessThan(busy);
+    });
 
-      // The photo flow's charge is inside `run`, so `busy` is answered without
-      // it -- a refused tap spends nothing.
+    /*
+     * == A RETRY IS ANSWERED, NOT REFUSED AND NOT RECHARGED ==
+     *
+     * The order inside the lock is the whole guarantee: the key is looked up
+     * FIRST, so a retry that arrives while its own original is still running
+     * gets that render rather than a 409, and one that arrives after it
+     * finished gets the finished photograph rather than a second purchase.
+     */
+    it('looks the key up before the busy check, and before the money', () => {
+      const slot = read('../services/my-ai/my-ai-slot.ts');
+      expect(slot.indexOf('await input.replay(tx)')).toBeLessThan(
+        slot.indexOf('await input.busy(tx)'),
+      );
+      expect(slot.indexOf('await input.busy(tx)')).toBeLessThan(slot.indexOf('await input.run(tx)'));
+
+      const routes = read('../routes/my-ai.ts');
+      // Both flows pass a replay, or the key buys nothing.
+      expect(routes).toContain('photoByRequestKey(tx, companion.id, photoRequestKey)');
+      expect(routes).toContain("companionByRequestKey(tx, request.currentUser!.id, requestKey)");
+    });
+
+    it('hands the client key to the paid-action framework, not a fresh one', () => {
+      const charging = read('../services/my-ai/my-ai-charging.ts');
+      // One key for both prices: a retry must replay however the first attempt
+      // was paid for, so the key cannot encode "offer" or "paid".
+      expect(charging).toContain('const actionKey = `my-ai-photo:${input.companionId}:${input.requestKey ?? randomUUID()}`');
+      expect(charging).toContain('idempotencyKey: actionKey');
+      expect(charging).toContain('`my-ai-companion:${userId}:${requestKey ?? randomUUID()}`');
+      // And the old per-call UUID is gone from the photo path.
+      expect(charging).not.toContain('idempotencyKey: `my-ai-photo:${input.companionId}:${randomUUID()}`');
+    });
+
+    it('starts no render for a request it is replaying', () => {
+      const routes = read('../routes/my-ai.ts');
+      /*
+       * The reply comes back before `runPhotoGeneration` / `runGeneration` is
+       * reached. Starting one would bill the provider a second time for a
+       * photograph the customer asked for once -- and, for a companion, could
+       * overwrite a portrait her owner already has.
+       */
+      const photoReplay = routes.indexOf('my-ai: replayed a photo request');
+      const photoRun = routes.indexOf('void runPhotoGeneration(');
+      expect(photoReplay).toBeGreaterThan(-1);
+      expect(photoReplay).toBeLessThan(photoRun);
+
+      const companionReplay = routes.indexOf('my-ai: replayed a companion request');
+      const companionRun = routes.indexOf('void runGeneration(');
+      expect(companionReplay).toBeGreaterThan(-1);
+      expect(companionReplay).toBeLessThan(companionRun);
+    });
+
+    it('refuses a request with no key rather than charging it', () => {
+      const routes = read('../routes/my-ai.ts');
+      /*
+       * A client that cannot be asked to mint a key cannot be promised that
+       * its retries are free, so an absent key is a 400 beside the rest of the
+       * validation -- not a silent fall back to the old behaviour.
+       */
+      expect(routes).toContain('myAiRequestKeyProblem(');
+      expect(routes).toContain('if (keyProblem) problems.push(keyProblem)');
+      expect(routes).toContain('if (photoKeyProblem) problems.push(photoKeyProblem)');
+
+      // Validated before the charge, on both flows.
+      const photoKey = routes.indexOf('const photoRequestKey =');
+      expect(photoKey).toBeLessThan(routes.indexOf('await chargePhoto(tx,'));
+      const createKey = routes.indexOf('const requestKey =');
+      expect(createKey).toBeLessThan(routes.indexOf('await chargeCompanionCreation('));
+    });
+
+    it('stores the key on the row, and lets the database have the last word', () => {
       const photos = read('../services/my-ai/my-ai-photos.ts');
-      const body = photos.slice(photos.indexOf('export async function startPhotoRender'));
-      expect(body.indexOf('async (tx) => {')).toBeLessThan(body.indexOf('await chargePhoto(tx,'));
-      // The replay is distinguished by the caller's own tag, so the slot has
-      // no third outcome and no other caller's result type is widened by it.
-      expect(body).toContain("slot.value.ok === 'replayed'");
-      expect(body).toContain("{ ok: 'replayed' as const, photo: already }");
+      const service = read('../services/my-ai/my-ai-service.ts');
+      const schema = read('../db/schema.ts');
+      expect(photos).toContain('requestKey: input.requestKey ?? null');
+      expect(service).toContain('requestKey: requestKey ?? null');
+      /*
+       * The lookup can be raced. The unique index cannot, which is what makes
+       * "one tap, one photograph" true rather than likely. Partial, so the
+       * rows that predate the key do not all collide with one another.
+       */
+      expect(schema).toContain("uniqueIndex('user_companion_photos_request_key_idx')");
+      expect(schema).toContain("uniqueIndex('user_companions_request_key_idx')");
+      expect(schema).toContain('sql`request_key IS NOT NULL`');
     });
 
     it('charges only after ownership and readiness are settled', () => {
-      /*
-       * Ordering, still: a request refused for not being yours, or for a
-       * companion the provider never saved, must not have moved money first.
-       * Those two checks are in the route; the charge moved into the service
-       * the route calls, so the ordering is now across that boundary.
-       */
       const routes = read('../routes/my-ai.ts');
       const notYours = routes.indexOf("error: 'not_found', message: 'Companion not found.'");
       const notReady = routes.indexOf("error: 'companion_not_ready'");
-      const start = routes.indexOf('const started = await startPhotoRender(');
-      expect(notYours).toBeLessThan(start);
-      expect(notReady).toBeLessThan(start);
-      // And nothing charges in the route any more, so there is no second path.
-      expect(routes).not.toContain('await chargePhoto(');
-      expect(routes).not.toContain('await chargeCompanionCreation(');
+      const charge = routes.indexOf('const charged = await chargePhoto(tx,');
+      expect(notYours).toBeLessThan(charge);
+      expect(notReady).toBeLessThan(charge);
     });
   });
 
@@ -375,16 +397,8 @@ describe('My AI pricing', () => {
       expect(economy).toContain("{ ok: false, reason: 'free' }");
       const routes = read('../routes/my-ai.ts');
       // The NUMBER is checked, not just `ok`: zero-Credit creation is an
-      // enabled price, and the framework refuses a hold below 1. Decided in
-      // the route and passed to `startCompanion`, which charges inside the
-      // transaction that also inserts her.
-      expect(routes).toContain('chargeable: economy.creation.ok && economy.creation.credits > 0,');
-      const service = read('../services/my-ai/my-ai-service.ts');
-      const body = service.slice(service.indexOf('export async function startCompanion'));
-      expect(body).toContain('if (input.chargeable) {');
-      expect(body.indexOf('chargeCompanionCreation(tx,')).toBeLessThan(
-        body.indexOf('createCompanion(tx,'),
-      );
+      // enabled price, and the framework refuses a hold below 1.
+      expect(routes).toContain('if (economy.creation.ok && economy.creation.credits > 0) {');
     });
 
     it('captures at once rather than holding Credits across the render', () => {

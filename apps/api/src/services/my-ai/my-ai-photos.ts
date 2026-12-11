@@ -1,7 +1,7 @@
 import { and, desc, eq } from 'drizzle-orm';
 import type { MyAiPhoto } from '@over18/shared';
 import { MY_AI_REFERENCE_PHOTO_ID } from '@over18/shared';
-import type { Db, Queryable } from '../../db/client.js';
+import type { Db } from '../../db/client.js';
 import {
   userCompanionPhotos,
   userCompanions,
@@ -10,12 +10,7 @@ import {
 } from '../../db/schema.js';
 import type { CommerceEnv, MyAiEnv } from '../../env.js';
 import { downloadImage, removeImage } from './media.js';
-import {
-  chargePhoto,
-  settlePhotoCharge,
-  type PhotoCharge,
-  type PhotoChargeRefusal,
-} from './my-ai-charging.js';
+import { settlePhotoCharge, type PhotoCharge } from './my-ai-charging.js';
 import { OhRequestError, generateImage, getJobStatus } from './oh-client.js';
 import { inAccountSlot } from './my-ai-slot.js';
 
@@ -32,9 +27,9 @@ import { inAccountSlot } from './my-ai-slot.js';
  *
  * ── EVERY ROW IS MONEY ──────────────────────────────────────────────────────
  *
- * One row, one generation, one charge at the provider. One generation at a
- * time per ACCOUNT, and one photograph per named request, both enforced in
- * `startPhotoRender` under a per-account lock rather than by the route.
+ * One row, one generation, one charge at the provider. Pricing is not wired
+ * up yet; when it is, this table is what it counts. Until then the only brake
+ * is one generation at a time per user, enforced in the route.
  */
 
 /** Long enough for a busy queue, short enough that a stuck job is not forever. */
@@ -118,30 +113,25 @@ export async function getPhoto(
  * The lock, and why it is a lock, live in `my-ai-slot.ts`. This is only the
  * question it asks: has this customer got a photograph in flight already, of
  * any of her companions?
- *
- * `done` is passed through for callers that name their requests -- see
- * `startPhotoRender`, which is the only caller that does, and the only place
- * the photo flow's key and question are written down. Everything that starts
- * a photograph goes through here, so there is one answer to "is this customer
- * already making one?" rather than one per call site.
  */
 export async function inGenerationSlot<T>(
   db: Db,
   userId: string,
   run: (tx: Db) => Promise<T>,
-  done?: (tx: Db) => Promise<T | null>,
-): Promise<{ busy: true } | { busy: false; value: T }> {
-  return inAccountSlot<T>(db, {
+  /** The work this request's key already did. See `inAccountSlot`. */
+  replay?: (tx: Db) => Promise<T | null>,
+): Promise<{ busy: true } | { busy: false; value: T; replayed: boolean }> {
+  return inAccountSlot(db, {
     key: 'my-ai-photo',
     userId,
-    done,
+    replay,
     busy: async (tx) => (await countGenerating(tx, userId)) > 0,
     run,
   });
 }
 
 /** Every photograph this user currently has in flight, across all companions. */
-export async function countGenerating(db: Queryable, userId: string): Promise<number> {
+export async function countGenerating(db: Db, userId: string): Promise<number> {
   const rows = await db
     .select({ id: userCompanionPhotos.id })
     .from(userCompanionPhotos)
@@ -151,8 +141,33 @@ export async function countGenerating(db: Queryable, userId: string): Promise<nu
 }
 
 /** Record the request before the provider is called, exactly like a companion. */
+/**
+ * The photograph this key already asked for, or null if it is a new request.
+ *
+ * Checked before anything is charged or started, and checked again by a unique
+ * index on the way in -- the first answers a retry with the original
+ * photograph, the second makes that answer true even if the check is raced.
+ */
+export async function photoByRequestKey(
+  db: Db,
+  companionId: string,
+  requestKey: string,
+): Promise<UserCompanionPhotoRow | null> {
+  const [row] = await db
+    .select()
+    .from(userCompanionPhotos)
+    .where(
+      and(
+        eq(userCompanionPhotos.companionId, companionId),
+        eq(userCompanionPhotos.requestKey, requestKey),
+      ),
+    )
+    .limit(1);
+  return row ?? null;
+}
+
 export async function createPhoto(
-  db: Queryable,
+  db: Db,
   companionId: string,
   input: {
     prompt: string;
@@ -174,144 +189,13 @@ export async function createPhoto(
       // Which photograph spent her free wardrobe photo, so a failed render can
       // hand the entitlement back a minute later when the request is long gone.
       offerClaim: input.offerClaim ?? false,
-      // Which intention asked for it, so a replay finds this row instead of
-      // buying a second photograph.
+      // The tap this came from, so a retry of it finds this row rather than
+      // commissioning a second render.
       requestKey: input.requestKey ?? null,
       status: 'generating',
     })
     .returning();
   return row;
-}
-
-
-/**
- * ── STARTING A RENDER: ONE AT A TIME, AND ONCE PER INTENTION ─────────────────
- *
- * Two rules, one lock. The slot and the reason it is a lock live in
- * `my-ai-slot.ts`; this is the decision taken inside it, in an order that
- * matters, kept here rather than in the route so that nobody rearranges it
- * while editing HTTP concerns:
- *
- *   1. Has this request already been honoured? Answer with the photograph it
- *      made. FIRST, because a retry usually arrives while the original is
- *      still running -- ask the slot question before this one and every retry
- *      becomes a 409 for work the customer has already paid for.
- *   2. Is a render already in flight for this account? Refuse, before any
- *      money moves: a refusal after payment is a slower way to charge twice.
- *   3. Charge.
- *   4. Write the row.
- *
- * All of it in the slot's transaction, so a failure rolls the charge back with
- * it -- no window in which Credits are held against work that was never
- * recorded, and no hand-written release for a second exit path to forget.
- *
- * THE ROUTE CALLS THIS, AND SO DO ITS TESTS. The photos endpoint refuses with
- * 503 when no provider is configured, before the money, so a route-level test
- * in a provider-less suite never reaches any of this -- and a test that
- * re-implements the body inside a slot callback is asserting about a copy. One
- * function, one path, tested where it lives.
- */
-export type StartPhotoOutcome =
-  /** Recorded and charged. The caller starts the provider render. */
-  | { kind: 'started'; photo: UserCompanionPhotoRow; charge: PhotoCharge }
-  /**
-   * This exact request was already honoured. The caller returns the row and
-   * starts NOTHING: the render it belongs to is already running, or finished.
-   */
-  | { kind: 'replayed'; photo: UserCompanionPhotoRow }
-  /** Refused, with the answer the route should send. */
-  | { kind: 'refused'; status: number; error: string; message: string };
-
-/** The photograph this request already made, if it made one. */
-async function photoForRequest(
-  db: Queryable,
-  companionId: string,
-  requestKey: string,
-): Promise<UserCompanionPhotoRow | null> {
-  const [row] = await db
-    .select()
-    .from(userCompanionPhotos)
-    .where(
-      and(
-        eq(userCompanionPhotos.companionId, companionId),
-        eq(userCompanionPhotos.requestKey, requestKey),
-      ),
-    )
-    .limit(1);
-  return row ?? null;
-}
-
-export async function startPhotoRender(
-  db: Db,
-  commerce: Pick<CommerceEnv, 'enabled'>,
-  input: {
-    userId: string;
-    companionId: string;
-    /** Names the INTENTION, so a retry of it cannot buy a second photograph. */
-    requestKey: string | null;
-    requestId?: string | null;
-    prompt: string;
-    style: string;
-    outfit?: string | null;
-  },
-): Promise<StartPhotoOutcome> {
-  /*
-   * The three things that can come out of the slot, named by the caller rather
-   * than by the slot: started, already-honoured, or refused for want of money.
-   * A concurrent render is the slot's own `busy`, which is a fourth.
-   */
-  type Made =
-    | { ok: true; photo: UserCompanionPhotoRow; charge: PhotoCharge }
-    | { ok: 'replayed'; photo: UserCompanionPhotoRow }
-    | { ok: false; refusal: PhotoChargeRefusal };
-
-  const slot = await inGenerationSlot<Made>(
-    db,
-    input.userId,
-    async (tx) => {
-      const charged = await chargePhoto(tx, commerce, {
-        userId: input.userId,
-        companionId: input.companionId,
-        requestId: input.requestId ?? null,
-      });
-      if (!charged.ok) return { ok: false as const, refusal: charged.refusal };
-
-      /*
-       * No try/catch. A failure here throws out of the slot's transaction,
-       * which rolls back the claim and the Credit hold together -- the release
-       * the route used to perform by hand, done by the database instead.
-       */
-      const photo = await createPhoto(tx, input.companionId, {
-        prompt: input.prompt,
-        style: input.style,
-        outfit: input.outfit ?? null,
-        offerClaim: charged.charge.kind === 'offer',
-        requestKey: input.requestKey,
-      });
-      return { ok: true as const, photo, charge: charged.charge };
-    },
-    input.requestKey === null
-      ? undefined
-      : async (tx) => {
-          const already = await photoForRequest(tx, input.companionId, input.requestKey!);
-          return already === null ? null : { ok: 'replayed' as const, photo: already };
-        },
-  );
-
-  if (slot.busy) {
-    return {
-      kind: 'refused',
-      status: 409,
-      error: 'already_generating',
-      message: 'One photo is still being made. Give it a moment.',
-    };
-  }
-  if (slot.value.ok === 'replayed') return { kind: 'replayed', photo: slot.value.photo };
-  if (!slot.value.ok) {
-    const { status, error, message } = slot.value.refusal;
-    return { kind: 'refused', status, error, message };
-  }
-  return { kind: 'started', photo: slot.value.photo, charge: slot.value.charge };
 }
 
 export async function deletePhoto(

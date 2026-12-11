@@ -163,22 +163,3 @@ export const PHOTO_ALREADY_IN_FLIGHT: MyAiPhotoAttempt = {
   message: null,
   needsCredits: false,
 };
-
-/**
- * A fresh name for one intention to photograph her.
- *
- * Sent with the request and held across a retry of it, so a response lost on
- * the way back cannot turn into a second render we pay the provider for. A
- * NEW key is a new intention, which is how somebody who genuinely wants
- * another photograph still gets one.
- *
- * `crypto.randomUUID` is absent in an insecure context, and this runs on a
- * phone on somebody else's wifi, so there is a fallback. It does not need to
- * be unguessable -- it is scoped to one companion the caller already owns --
- * only unlikely to collide with her own other requests.
- */
-export function newRequestKey(): string {
-  const uuid = globalThis.crypto?.randomUUID?.();
-  if (uuid !== undefined) return uuid;
-  return `k${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-}

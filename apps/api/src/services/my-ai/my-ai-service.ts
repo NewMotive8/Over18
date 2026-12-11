@@ -1,13 +1,11 @@
 import { and, desc, eq } from 'drizzle-orm';
 import type { MyAiCompanion, MyAiDraft } from '@over18/shared';
-import type { Db, Queryable } from '../../db/client.js';
+import type { Db } from '../../db/client.js';
 import { userCompanions, type UserCompanionRow } from '../../db/schema.js';
 import type { CommerceEnv, MyAiEnv } from '../../env.js';
 import { downloadImage, removeImage } from './media.js';
-import { chargeCompanionCreation } from './my-ai-charging.js';
 import { grantFrom, offerEligible, readMyAiEconomy } from './my-ai-economy.js';
 import { photoPathsFor } from './my-ai-photos.js';
-import { inAccountSlot } from './my-ai-slot.js';
 import { toOhPayload, type OhCharacterPayload } from './oh-mapping.js';
 import {
   generateCharacter,
@@ -125,16 +123,17 @@ export function toWire(
       row.offerExpiresAt !== null &&
       row.offerPhotosRemaining !== null &&
       row.offerCreditCost !== null &&
+      row.offerDurationMinutes !== null &&
       row.offerPhotosRemaining > 0 &&
       row.offerExpiresAt.getTime() > now.getTime()
         ? {
             expiresAt: row.offerExpiresAt.toISOString(),
             /*
-             * Null for a grant made before the column existed. Those rows are
-             * real offers whose length was never recorded, and inventing one
-             * from the expiry is the inference this column replaced -- so the
-             * UI is told nothing rather than told a guess. Its countdown comes
-             * from `expiresAt`, which every grant has.
+             * Reported from her row, so no client has to subtract anything.
+             * The database's all-or-none check makes this non-null whenever
+             * the rest of the grant is, and it is tested for explicitly above
+             * rather than defaulted -- a duration nobody configured would be a
+             * promise nobody made.
              */
             durationMinutes: row.offerDurationMinutes,
             photosRemaining: row.offerPhotosRemaining,
@@ -151,7 +150,7 @@ export function toWire(
   };
 }
 
-export function listCompanions(db: Queryable, userId: string): Promise<UserCompanionRow[]> {
+export function listCompanions(db: Db, userId: string): Promise<UserCompanionRow[]> {
   return db
     .select()
     .from(userCompanions)
@@ -181,10 +180,30 @@ export async function getCompanion(
  * nothing — and if the process dies mid-generation we know she was in flight
  * rather than losing her entirely.
  */
+/**
+ * The companion this key already made, or null if it is a new request.
+ *
+ * Checked before she is charged for or built, and backed by a unique index so
+ * the answer holds even if the check is raced.
+ */
+export async function companionByRequestKey(
+  db: Db,
+  userId: string,
+  requestKey: string,
+): Promise<UserCompanionRow | null> {
+  const [row] = await db
+    .select()
+    .from(userCompanions)
+    .where(and(eq(userCompanions.userId, userId), eq(userCompanions.requestKey, requestKey)))
+    .limit(1);
+  return row ?? null;
+}
+
 export async function createCompanion(
-  db: Queryable,
+  db: Db,
   userId: string,
   draft: MyAiDraft,
+  requestKey?: string | null,
 ): Promise<UserCompanionRow> {
   const {
     name, age, voice,
@@ -203,6 +222,9 @@ export async function createCompanion(
         ethnicity, hairColour, hairStyle, eyeColour,
         figure, breasts, butt, personality, relationship, job, interests,
       },
+      // The tap she came from, so a retry of it finds her rather than building
+      // a second companion and charging for her.
+      requestKey: requestKey ?? null,
       status: 'generating',
     })
     .returning();
@@ -667,63 +689,4 @@ export async function deletePortrait(
 
   await removeImage(row.imagePath, storageDir);
   return true;
-}
-
-/**
- * ── STARTING A COMPANION: ONE AT A TIME, ATOMICALLY ─────────────────────────
- *
- * The same two statements the photograph path had -- read the count, then
- * insert -- and the same race: two requests arriving together both read zero
- * and both build a companion, each charged. So the question is asked inside
- * the account's slot, which also holds the charge and her row.
- *
- * ITS OWN KEY. Companions and photographs queue apart, as they always did:
- * the counters are separate, and somebody waiting on a portrait is not
- * thereby barred from asking for a photograph.
- *
- * No request key here. A photograph is one intention a customer may repeat by
- * tapping again; a companion is a form the wizard holds until it is answered,
- * and the slot already refuses a second submission while the first is
- * running.
- */
-export async function startCompanion(
-  db: Db,
-  commerce: Pick<CommerceEnv, 'enabled'>,
-  input: { userId: string; requestId?: string | null; draft: MyAiDraft; chargeable: boolean },
-): Promise<
-  | { kind: 'started'; companion: UserCompanionRow }
-  | { kind: 'refused'; status: number; error: string; message: string }
-> {
-  const slot = await inAccountSlot(db, {
-    key: 'my-ai-companion',
-    userId: input.userId,
-    busy: async (tx) =>
-      (await listCompanions(tx, input.userId)).some((row) => row.status === 'generating'),
-    run: async (tx) => {
-      if (input.chargeable) {
-        const paid = await chargeCompanionCreation(
-          tx,
-          commerce,
-          input.userId,
-          input.requestId ?? null,
-        );
-        if (!paid.ok) return { ok: false as const, refused: paid };
-      }
-      return { ok: true as const, made: await createCompanion(tx, input.userId, input.draft) };
-    },
-  });
-
-  if (slot.busy) {
-    return {
-      kind: 'refused',
-      status: 409,
-      error: 'already_generating',
-      message: 'One of your companions is still being created. Give her a moment.',
-    };
-  }
-  if (!slot.value.ok) {
-    const { status, error, message } = slot.value.refused;
-    return { kind: 'refused', status, error, message };
-  }
-  return { kind: 'started', companion: slot.value.made };
 }

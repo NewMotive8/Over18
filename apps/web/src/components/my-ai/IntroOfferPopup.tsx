@@ -5,7 +5,7 @@ import {
   MY_AI_OUTFITS,
   formatCountdown,
   msUntil,
-  offerWindowLabel,
+  myAiOfferDuration,
 } from '@over18/shared';
 import type { MyAiCompanion, ServerClock } from '@over18/shared';
 import type { MyAiPhotoAttempt } from '../../lib/myAiRender';
@@ -206,11 +206,12 @@ export default function IntroOfferPopup({
 
   /**
    * How long the offer RUNS, read off her grant rather than inferred from it.
-   * An operator can change it to six hours or three days and this sentence
-   * follows with no deploy. Null when her grant predates the server recording
-   * it, in which case the sentence is omitted and the clock still runs.
+   * An operator can change it to ninety minutes or three days and this
+   * sentence follows with no deploy. Empty only if a grant somehow carries a
+   * nonsense duration, in which case the sentence is omitted and the clock
+   * still runs -- the countdown never depends on this number.
    */
-  const runsFor = offerWindowLabel(companion.offer?.durationMinutes ?? null);
+  const runsFor = companion.offer !== null ? myAiOfferDuration(companion.offer.durationMinutes) : '';
 
   const tiles = MY_AI_INTRO_OUTFITS.map((id) => MY_AI_OUTFITS.find((o) => o.id === id)).filter(
     (o): o is (typeof MY_AI_OUTFITS)[number] => o !== undefined,
@@ -314,7 +315,7 @@ export default function IntroOfferPopup({
               {headline}
             </p>
             <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-zinc-500">
-              {runsFor !== null && <span>Available for {runsFor}</span>}
+              {runsFor !== '' && <span>Available for {runsFor}</span>}
               <span className="inline-flex items-center gap-1 rounded-full bg-zinc-800 px-2 py-0.5 text-zinc-300">
                 <ClockIcon className="h-3 w-3 shrink-0" />
                 <span role="timer" aria-label="Time left on your offer" className="font-mono tabular-nums">

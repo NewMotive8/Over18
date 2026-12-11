@@ -112,8 +112,29 @@ export type PhotoChargeOutcome =
 export async function chargePhoto(
   db: Queryable,
   commerce: Pick<CommerceEnv, 'enabled'>,
-  input: { userId: string; companionId: string; requestId?: string | null },
+  input: {
+    userId: string;
+    companionId: string;
+    requestId?: string | null;
+    /**
+     * THE CLIENT'S KEY FOR THIS TAP, which becomes the paid action's own
+     * idempotency key. The framework locks on it and replays rather than
+     * charging twice, so a retry that gets this far still moves no money.
+     *
+     * Optional only for callers with no request behind them (a test, a
+     * generator); a fresh key then means "charge me", which is what those
+     * callers want.
+     */
+    requestKey?: string | null;
+  },
 ): Promise<PhotoChargeOutcome> {
+  /*
+   * ONE KEY FOR BOTH PRICES. A retry must replay whichever way the first
+   * attempt was paid for -- so the key cannot encode "offer" or "paid", or a
+   * retry that arrived after her last free photograph was consumed would be
+   * charged as a fresh purchase under a different key.
+   */
+  const actionKey = `my-ai-photo:${input.companionId}:${input.requestKey ?? randomUUID()}`;
   if (!commerce.enabled) return { ok: true, charge: { kind: 'unpriced' } };
 
   /*
@@ -128,7 +149,7 @@ export async function chargePhoto(
       const begun = await beginPaidAction(db, commerce, {
         userId: input.userId,
         actionType: MY_AI_PHOTO_ACTION,
-        idempotencyKey: `my-ai-photo:${input.companionId}:${randomUUID()}`,
+        idempotencyKey: actionKey,
         requestId: input.requestId ?? null,
         metadata: { companionId: input.companionId, offerKey: claimed.offerKey },
         /*
@@ -185,12 +206,13 @@ export async function chargePhoto(
       userId: input.userId,
       actionType: MY_AI_PHOTO_ACTION,
       /*
-       * A FRESH KEY EVERY TIME, like chat's. There is no client-supplied
-       * idempotency key on this endpoint, and inventing a stable one (say,
-       * companion + outfit) would make a genuine second photograph of her in
-       * the same dress silently free.
+       * THE CLIENT'S KEY, not a derived one. Deriving it from the request's
+       * contents (companion + outfit, say) would make a genuine second
+       * photograph of her in the same dress silently free; minting a fresh one
+       * per call, as this did, makes a network retry a second purchase. Only
+       * the client can tell those apart, so only the client mints it.
        */
-      idempotencyKey: `my-ai-photo:${input.companionId}:${randomUUID()}`,
+      idempotencyKey: actionKey,
       requestId: input.requestId ?? null,
       metadata: { companionId: input.companionId },
     });
@@ -342,6 +364,8 @@ export async function chargeCompanionCreation(
   commerce: Pick<CommerceEnv, 'enabled'>,
   userId: string,
   requestId?: string | null,
+  /** The client's key for this tap. See `chargePhoto`'s. */
+  requestKey?: string | null,
 ): Promise<{ ok: true } | { ok: false; status: 402 | 503; error: string; message: string }> {
   try {
     /*
@@ -355,7 +379,7 @@ export async function chargeCompanionCreation(
     const begun = await beginPaidAction(db, commerce, {
       userId,
       actionType: MY_AI_COMPANION_ACTION,
-      idempotencyKey: `my-ai-companion:${userId}:${randomUUID()}`,
+      idempotencyKey: `my-ai-companion:${userId}:${requestKey ?? randomUUID()}`,
       requestId: requestId ?? null,
       metadata: {},
     });

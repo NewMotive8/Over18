@@ -154,10 +154,12 @@ export const myAiApi = {
    * takes the provider the better part of a minute, so the wizard hands over
    * to a waiting screen rather than holding a request open that long.
    */
-  create(draft: MyAiDraft): Promise<{ companion: MyAiCompanion }> {
+  create(draft: MyAiDraft, requestKey: string): Promise<{ companion: MyAiCompanion }> {
     return request<{ companion: MyAiCompanion }>('/api/my-ai', {
       method: 'POST',
-      body: JSON.stringify(draft),
+      // The key for this one tap. Repeated on a retry, the server answers
+      // with the companion it already made rather than building a second.
+      body: JSON.stringify({ ...draft, requestKey }),
     });
   },
   /** Poll one while she is generating. */
@@ -184,16 +186,14 @@ export const myAiApi = {
    */
   createPhoto(
     id: string,
-    /*
-     * `requestKey` NAMES THE INTENTION, not the attempt. Send the same one
-     * again and the server answers with the photograph the first attempt
-     * made, rather than starting a second render we pay the provider for.
-     */
-    body: { prompt?: string; style: string; outfit?: string; requestKey?: string },
+    body: { prompt?: string; style: string; outfit?: string },
+    requestKey: string,
   ): Promise<{ photo: MyAiPhoto }> {
     return request<{ photo: MyAiPhoto }>(`/api/my-ai/${encodeURIComponent(id)}/photos`, {
       method: 'POST',
-      body: JSON.stringify(body),
+      // See `create`. A repeat of this key is answered with the photograph
+      // the first attempt commissioned, and costs nothing.
+      body: JSON.stringify({ ...body, requestKey }),
     });
   },
 

@@ -104,7 +104,12 @@ export interface MyAiEconomy {
  * photograph from one version and its offer from another.
  */
 export async function readMyAiEconomy(
-  /* Read-only, so a caller inside a transaction can price from it too. */
+  /*
+   * Only reads, so it takes anything that can run one -- a connection or a
+   * transaction. The callers that price a photograph now do so INSIDE the
+   * slot's transaction, and a parameter typed `Db` would shut them out of
+   * their own reads.
+   */
   db: Pick<Db, 'select' | 'selectDistinctOn' | 'execute'>,
   commerce: Pick<CommerceEnv, 'enabled'>,
 ): Promise<MyAiEconomy> {
@@ -202,12 +207,12 @@ export interface OfferGrant {
   rulesetVersion: number;
   expiresAt: Date;
   /**
-   * The configured window, carried alongside the instant it produced.
+   * The configured window, carried through UNCHANGED.
    *
-   * Both are stored on her: the expiry is what the countdown runs to, and this
-   * is what the offer was FOR. Keeping only the expiry meant the length had to
-   * be inferred from it later, and the inference could not tell the configured
-   * minutes apart from the seconds the provider spent saving her.
+   * Stored alongside the deadline because it cannot be recovered from it: the
+   * stamp happens when her render finishes, so the gap between her row and her
+   * deadline is the window plus the provider's time that day. Clients used to
+   * round that gap to the nearest hour and call it the duration.
    */
   durationMinutes: number;
   photosRemaining: number;
@@ -228,6 +233,8 @@ export function grantFrom(economy: MyAiEconomy, madeAt: Date): OfferGrant | null
     offerKey: WELCOME_OFFER_KEY,
     rulesetVersion: economy.rulesetVersion,
     expiresAt: new Date(madeAt.getTime() + terms.durationMinutes * 60 * 1000),
+    // Exactly as configured. Not re-derived from `expiresAt`, which is the
+    // same number only until somebody changes how the deadline is computed.
     durationMinutes: terms.durationMinutes,
     photosRemaining: terms.photoCount,
     creditCost: terms.creditCost,

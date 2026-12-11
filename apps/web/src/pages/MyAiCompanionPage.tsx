@@ -8,6 +8,7 @@ import {
   type ServerClock,
 } from '@over18/shared';
 import { ApiRequestError, myAiApi } from '../lib/api';
+import { MyAiRequestKeys } from '../lib/myAiRequestKey';
 import { absoluteMediaUrl, type CharacterMediaItem } from '../lib/media';
 import {
   PHOTO_ALREADY_IN_FLIGHT,
@@ -16,7 +17,6 @@ import {
   watchRender,
   watchedRender,
   type MyAiPhotoAttempt,
-  newRequestKey,
 } from '../lib/myAiRender';
 import { useCustomerEconomy } from '../lib/customerEconomy.adapter';
 import CreatingPortrait from '../components/my-ai/CreatingPortrait';
@@ -137,11 +137,15 @@ export default function MyAiCompanionPage() {
    * a request that was never sent cannot be the one that wins a race.
    */
   const creating = useRef(false);
-  /** This intention's name, kept across a retry of it. See `createPhoto`. */
-  const pendingKey = useRef<string | null>(null);
 
   /** Set on unmount so a poll in flight cannot update a dead component. */
   const live = useRef(true);
+  /*
+   * Survives re-renders, so the key minted for a failed attempt is still
+   * there when the customer taps again. A ref and not state: nothing on
+   * screen depends on it, and a render per keystroke would be waste.
+   */
+  const requestKeys = useRef(new MyAiRequestKeys());
   useEffect(() => {
     live.current = true;
     return () => {
@@ -281,32 +285,28 @@ export default function MyAiCompanionPage() {
     setNotice(null);
     setNoticeNeedsCredits(false);
     /*
-     * -- ONE KEY PER INTENTION, HELD UNTIL ONE LANDS ------------------------
+     * -- ONE KEY PER INTENTION, AND A WATCHER FOR WHERE SHE LANDS ----------
      *
-     * The server pays a provider per render, so it deduplicates on this key:
-     * send the same one twice and the second answer is the photograph the
-     * first attempt made. The key therefore has to survive a RETRY of this
-     * attempt, which is why it lives in a ref rather than a local -- a
-     * response lost on the way back must not become a second photograph when
-     * the customer presses again.
+     * The key: the server pays a provider per render, so it deduplicates on
+     * this one. Send it twice and the second answer is the photograph the
+     * first attempt commissioned. It therefore has to survive a RETRY of this
+     * attempt, which is what the key store is for -- a response lost on the
+     * way back must not become a second photograph when the customer presses
+     * again. Retired on success, so a new tap after one has landed gets a new
+     * key and a new photograph: refusing a second photograph is not
+     * idempotency, it is a broken product.
      *
-     * Cleared only on success. A new tap after one has landed gets a new key
-     * and a new photograph, which is the point: refusing a second photograph
-     * is not idempotency, it is a broken product.
+     * The watcher: from here the render outlives this screen. It is handed to
+     * the shell by id, so the customer who goes off to chat -- which is
+     * exactly what the offer popup invited them to do -- is still told when
+     * it lands. Her page releases that slot again as soon as it sees the
+     * render settle, so only one of the two ever announces it.
      */
-    pendingKey.current ??= newRequestKey();
+    const intent = `photo:${id}`;
+    const requestKey = requestKeys.current.take(intent);
     try {
-      const { photo } = await myAiApi.createPhoto(id, {
-        ...input,
-        requestKey: pendingKey.current,
-      });
-      pendingKey.current = null;
-      /*
-       * ACCEPTED, AND FROM HERE IT OUTLIVES THIS SCREEN. Handed to the shell's
-       * watcher by id, so the customer who goes off to chat — which is exactly
-       * what they were invited to do — is told when it lands. Her page
-       * releases that slot again as soon as it sees the render settle.
-       */
+      const { photo } = await myAiApi.createPhoto(id, input, requestKey);
+      requestKeys.current.retire(intent);
       watchRender({ companionId: id, name: companion?.name ?? '', photoId: photo.id });
       // Re-read rather than splicing the new one in: the gallery's order is
       // the server's, and guessing it here is how the two drift apart.
