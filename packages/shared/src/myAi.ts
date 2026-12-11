@@ -401,6 +401,15 @@ export interface MyAiCompanion {
    */
   offer: {
     expiresAt: string;
+    /**
+     * The window the operator configured, in minutes, exactly as granted.
+     *
+     * Null only for a grant made before the server recorded it: those are real
+     * offers whose length is not known, and the UI must say nothing about the
+     * duration rather than infer one. `expiresAt` is always present, so the
+     * countdown is unaffected either way.
+     */
+    durationMinutes: number | null;
     /** How many promotional photographs are left on it. Always 1 or more here. */
     photosRemaining: number;
     /** What each costs while it runs. Zero is the usual value, not the only one. */
@@ -680,12 +689,39 @@ export const MY_AI_REFERENCE_PHOTO_ID = 'reference';
  * which of two settings wins, and a request whose outcome depends on that
  * guess is one the user cannot predict.
  */
+/**
+ * What a photo request's own key may look like.
+ *
+ * Deliberately narrow and bounded: it is a name a client chooses, it reaches a
+ * unique index, and it appears in logs. A uuid is the intended value. Kept in
+ * step with `user_companion_photos_request_key_format` in the database, which
+ * is the authority -- this one exists so a bad key is refused as a field
+ * rather than as a constraint violation.
+ */
+export const MY_AI_REQUEST_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{7,99}$/;
+
 export function myAiPhotoProblems(input: {
   outfit?: unknown;
   prompt?: unknown;
   style?: unknown;
+  requestKey?: unknown;
 }): string[] {
   const problems: string[] = [];
+
+  /*
+   * NAMES THIS INTENTION, so a retry of it cannot buy a second photograph.
+   *
+   * Optional, because a caller that sends none simply gets no deduplication --
+   * which is what every caller got before this existed. When one IS sent it is
+   * validated like any other field, so a malformed key is a 400 rather than a
+   * row the database refuses at the last moment. The shape matches the column
+   * check: a uuid fits comfortably inside it.
+   */
+  if (input.requestKey !== undefined && input.requestKey !== null) {
+    if (typeof input.requestKey !== 'string' || !MY_AI_REQUEST_KEY_RE.test(input.requestKey)) {
+      problems.push('requestKey');
+    }
+  }
 
   const hasOutfit = input.outfit !== undefined && input.outfit !== null && input.outfit !== '';
   const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
@@ -790,57 +826,25 @@ export function formatCountdown(ms: number): string {
 }
 
 /**
- * HOW LONG HER OFFER RUNS, IN WORDS, WORKED OUT FROM HER OWN GRANT.
+ * HOW LONG THE OFFER RUNS, IN WORDS.
  *
- * "Available for 24 hours" is a term an operator configured, not a fact about
- * the product -- `welcome_wardrobe.durationMinutes` in the live ruleset. Set it
- * to six hours and this sentence has to follow, with no deploy. So it is
- * measured, never written down: the window is the distance between the instant
- * she was made and the instant her offer expires, both of which travel on her
- * own row.
+ * "Available for 24 hours" is a term an operator configured --
+ * `welcome_wardrobe.durationMinutes` in the ruleset her grant was made under.
+ * The server now records it ON her, so this only has to choose the unit.
  *
- * ── WHY IT SNAPS ────────────────────────────────────────────────────────────
+ * It used to be DERIVED, by subtracting her creation time from her expiry. That
+ * difference is the configured window plus however long the provider took to
+ * save her, so the sentence the customer reads was a guess about a number
+ * somebody had typed exactly -- and no tolerance, however carefully chosen,
+ * made it not a guess. The inference, its snapping and its tolerance are gone.
  *
- * The grant is stamped when the provider finishes saving her, which is some
- * seconds after her row was inserted -- so the measurement is the configured
- * window PLUS that lag. Measured at ~30 seconds (she is drawn in 15-19s and
- * the save finishes a dozen-odd seconds later), but it is the provider's
- * time, not ours, and a bad day is not bounded by a good one. Read literally,
- * a 30-minute offer would advertise "31 minutes", which is a strange thing
- * for a screen to say and a worse thing for support to explain.
- *
- * So hours are accepted when the measurement lands near a whole number of
- * them, and the tolerance is PROPORTIONAL with an absolute floor:
- *
- *   max(2 minutes, 0.5% of the window)
- *
- * A day-long window absorbs a seven-minute save -- fourteen times the measured
- * one -- while an hour-long window still only absorbs two minutes, so a
- * genuinely odd configuration like 65 minutes is reported as 65 minutes rather
- * than rounded into "1 hour". The floor matters more than the ratio: short
- * windows are where an operator's exact number is most likely to be unusual.
- *
- * Returns null when there is nothing honest to say -- an unparseable instant,
- * or an expiry that is not after the start. The caller omits the sentence
- * rather than printing "Available for 0 hours".
+ * Null in, null out: a grant made before the server recorded its duration is a
+ * real offer whose length is not known, and the caller omits the sentence
+ * rather than printing a number nobody chose. The countdown is unaffected --
+ * that runs to `expiresAt`, which every grant has, and to that instant exactly.
  */
-export function offerWindowMinutes(expiresAt: string, grantedAfter: string): number | null {
-  const ends = Date.parse(expiresAt);
-  const starts = Date.parse(grantedAfter);
-  if (!Number.isFinite(ends) || !Number.isFinite(starts) || ends <= starts) return null;
-
-  const minutes = (ends - starts) / 60_000;
-  const hours = Math.round(minutes / 60);
-  const tolerance = Math.max(2, minutes * 0.005);
-  if (hours >= 1 && Math.abs(minutes - hours * 60) <= tolerance) return hours * 60;
-  // Under ten minutes, the lag is the only thing rounding could add, so it is
-  // cut rather than rounded up.
-  return minutes < 10 ? Math.max(1, Math.floor(minutes)) : Math.round(minutes / 5) * 5;
-}
-
-export function offerWindowLabel(expiresAt: string, grantedAfter: string): string | null {
-  const minutes = offerWindowMinutes(expiresAt, grantedAfter);
-  if (minutes === null) return null;
+export function offerWindowLabel(minutes: number | null): string | null {
+  if (minutes === null || !Number.isFinite(minutes) || minutes <= 0) return null;
   if (minutes % 60 === 0) {
     const hours = minutes / 60;
     // Whole days read as days: "72 hours" is a number somebody has to divide.
@@ -848,34 +852,6 @@ export function offerWindowLabel(expiresAt: string, grantedAfter: string): strin
     return `${hours} ${hours === 1 ? 'hour' : 'hours'}`;
   }
   return `${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`;
-}
-
-/**
- * HOW LONG IS LEFT, AND NEVER MORE THAN THE WINDOW IT BELONGS TO.
- *
- * `msUntil` alone can read a few seconds OVER the configured duration, and it
- * is not a rounding artefact -- it is the grant lag, every time. Her row is
- * inserted, the provider takes some seconds to save her, and the offer is
- * stamped THEN: `expiresAt - createdAt` is the configured window plus that
- * lag. `offerWindowMinutes` snaps the lag out of the sentence ("Available for
- * 30 minutes"); without the same treatment the clock beside it would count
- * down from `00:30:39`, and a screen that states a duration and then exceeds
- * it is one the customer is right not to believe.
- *
- * So the remaining time is capped at the window it was granted for. The cap
- * can only ever bite in the window's first seconds -- after that the honest
- * number is below it anyway -- and it cannot extend anything: `Math.min` only
- * ever takes time away. Zero still means expired, by the server's clock.
- */
-export function offerTimeLeft(
-  expiresAt: string,
-  grantedAfter: string,
-  clock: ServerClock,
-  nowMs: number = Date.now(),
-): number {
-  const left = msUntil(expiresAt, clock, nowMs);
-  const minutes = offerWindowMinutes(expiresAt, grantedAfter);
-  return minutes === null ? left : Math.min(left, minutes * 60_000);
 }
 
 /**

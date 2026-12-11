@@ -48,6 +48,8 @@ const her = (over: Partial<MyAiCompanion> = {}): MyAiCompanion => {
      */
     offer: {
       expiresAt: new Date(madeAt.getTime() + 24 * HOUR + GRANT_LAG_MS).toISOString(),
+      // Recorded by the server at grant time, not derived from the instants.
+      durationMinutes: 24 * 60,
       photosRemaining: 1,
       creditCost: 0,
     },
@@ -103,7 +105,7 @@ describe('what the sheet promises while her welcome offer is open', () => {
     expect(html).toContain('Your next 3 photos are FREE');
   });
 
-  it('reads the window back off her own grant, lag and all', () => {
+  it('reads the window off her grant rather than off a constant', () => {
     expect(sheet(her())).toContain('Available for 24 hours');
     const shorter = her();
     const madeAt = Date.parse(shorter.createdAt);
@@ -113,6 +115,7 @@ describe('what the sheet promises while her welcome offer is open', () => {
           offer: {
             ...shorter.offer!,
             expiresAt: new Date(madeAt + 6 * HOUR + GRANT_LAG_MS).toISOString(),
+            durationMinutes: 6 * 60,
           },
         }),
       ),
@@ -127,18 +130,21 @@ describe('what the sheet promises while her welcome offer is open', () => {
 });
 
 /**
- * ── THE CLOCK MAY NEVER OUTRUN THE SENTENCE BESIDE IT ───────────────────────
+ * ── THE CLOCK AND THE SENTENCE COME FROM THE SAME PLACE NOW ─────────────────
  *
  * The sheet states the duration AND counts it down in the same breath, so a
  * clock reading more than the stated window contradicts the screen it is on.
- * The grant lag makes that reachable: `expiresAt - createdAt` is always the
- * configured window plus the seconds the provider took to save her, the
- * sentence snaps those seconds away, and the clock would not.
+ * That was reachable while the duration was inferred from `expiresAt -
+ * createdAt`: the measurement carried the provider's save lag, the sentence
+ * snapped it away, and the clock did not.
  *
- * Time is frozen at the worst instant there is -- the moment her row was
- * inserted, before the offer was even stamped.
+ * Both now read the grant: the sentence takes the minutes the server recorded,
+ * the clock runs to the instant it ends. Time is frozen at the worst instant
+ * there is -- the moment her row was inserted, before the offer was stamped --
+ * and the clock still cannot exceed the words, because the lag is no longer
+ * part of either number.
  */
-describe('the countdown never exceeds the configured window', () => {
+describe('the countdown agrees with the duration beside it', () => {
   afterEach(() => vi.useRealTimers());
 
   const atWorstInstant = (windowHours: number) => {
@@ -149,9 +155,13 @@ describe('the countdown never exceeds the configured window', () => {
       her({
         createdAt: madeAt.toISOString(),
         offer: {
-          expiresAt: new Date(
-            madeAt.getTime() + windowHours * HOUR + GRANT_LAG_MS,
-          ).toISOString(),
+          /*
+           * A REAL grant: stamped `GRANT_LAG_MS` after her row was inserted,
+           * so it ends that much after the configured window from here -- and
+           * carrying the configured duration, which is what the sentence uses.
+           */
+          expiresAt: new Date(madeAt.getTime() + windowHours * HOUR + GRANT_LAG_MS).toISOString(),
+          durationMinutes: windowHours * 60,
           photosRemaining: 1,
           creditCost: 0,
         },
@@ -159,20 +169,29 @@ describe('the countdown never exceeds the configured window', () => {
     );
   };
 
-  it('caps a 24-hour offer at 24:00:00, never 24:00:41', () => {
+  it('states the configured 24 hours, not the 24:00:41 the grant measures', () => {
     const html = atWorstInstant(24);
     expect(html).toContain('Available for 24 hours');
-    expect(html).toContain('24:00:00');
-    expect(html).not.toMatch(/24:00:[0-5][1-9]/);
+    // The clock is the honest time to the grant's expiry, to the second.
+    expect(html).toContain('24:00:41');
+    // And the SENTENCE is not that number, which is the whole fix.
+    expect(html).not.toContain('Available for 1441 minutes');
   });
 
-  it('caps a 6-hour offer at 06:00:00', () => {
+  it('states a 6-hour offer as 6 hours', () => {
     const html = atWorstInstant(6);
     expect(html).toContain('Available for 6 hours');
-    expect(html).toContain('06:00:00');
+    expect(html).toContain('06:00:41');
   });
 
-  it('agrees with the words, whatever the window is', () => {
+  it('never states a duration the clock can exceed by more than the save', () => {
+    /*
+     * The clock may read a few seconds over the stated window at this
+     * instant, because it is counting to a real expiry that was stamped a few
+     * seconds after her row. What it may never do is disagree about WHICH
+     * window: a day-long offer must not be described in minutes, nor an
+     * hour-long one as a day.
+     */
     for (const hours of [1, 6, 12, 24, 48]) {
       const html = atWorstInstant(hours);
       const stated = html.match(/Available for ([^<]+)</)![1]!;
@@ -181,9 +200,35 @@ describe('the countdown never exceeds the configured window', () => {
       const statedMinutes = stated.includes('day')
         ? parseInt(stated, 10) * 1_440
         : parseInt(stated, 10) * 60;
-      expect(shownMinutes).toBeLessThanOrEqual(statedMinutes);
+      expect(statedMinutes).toBe(hours * 60);
+      expect(shownMinutes - statedMinutes).toBeLessThan(1);
       vi.useRealTimers();
     }
+  });
+
+  it('says nothing about the length for a grant that never recorded one', () => {
+    /*
+     * Every grant made before the server stored the duration. The sentence is
+     * omitted rather than guessed, and the countdown still runs -- which is
+     * the backward-compatibility promise, rendered.
+     */
+    const madeAt = new Date('2026-12-11T09:00:00.000Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(madeAt);
+    const html = sheet(
+      her({
+        createdAt: madeAt.toISOString(),
+        offer: {
+          expiresAt: new Date(madeAt.getTime() + 24 * HOUR).toISOString(),
+          durationMinutes: null,
+          photosRemaining: 1,
+          creditCost: 0,
+        },
+      }),
+    );
+    expect(html).not.toContain('Available for');
+    expect(html).toContain('24:00:00');
+    expect(html).toContain('FREE');
   });
 });
 

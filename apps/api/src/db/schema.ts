@@ -3744,6 +3744,24 @@ export const userCompanions = pgTable(
     offerPhotosRemaining: integer('offer_photos_remaining'),
     offerCreditCost: integer('offer_credit_cost'),
 
+    /**
+     * HOW LONG THE WINDOW WAS, as the operator configured it.
+     *
+     * Stored rather than derived. `offerExpiresAt` says when the window ends,
+     * and the difference between that and her creation is the configured
+     * duration PLUS however long the provider took to save her -- so deriving
+     * the length meant guessing which part was which, in a sentence the
+     * customer reads about a number somebody typed exactly.
+     *
+     * OUTSIDE the all-or-none check on the five above, deliberately: a grant
+     * made before this column existed is a real offer with no recorded
+     * duration, and backfilling one would store the inference this column
+     * exists to delete. NULL is therefore "we did not record it", which the
+     * API sends as null and the UI reads as "say nothing about the length".
+     * The countdown is unaffected -- that comes from the expiry.
+     */
+    offerDurationMinutes: integer('offer_duration_minutes'),
+
     /*
      * HER FACE, when her owner has chosen one.
      *
@@ -3777,6 +3795,10 @@ export const userCompanions = pgTable(
     check(
       'user_companions_offer_photos_remaining',
       sql`${t.offerPhotosRemaining} IS NULL OR ${t.offerPhotosRemaining} >= 0`,
+    ),
+    check(
+      'user_companions_offer_duration_minutes',
+      sql`${t.offerDurationMinutes} IS NULL OR ${t.offerDurationMinutes} > 0`,
     ),
     check(
       'user_companions_offer_credit_cost',
@@ -3861,6 +3883,22 @@ export const userCompanionPhotos = pgTable(
      */
     offerClaim: boolean('offer_claim').notNull().default(false),
 
+    /**
+     * WHICH INTENTION ASKED FOR THIS PHOTOGRAPH, named by the client.
+     *
+     * A render costs real money at the provider, so a duplicate submission or
+     * a retried POST must not buy a second one. One key means one photograph:
+     * a replay finds this row instead of starting another. A DIFFERENT key is
+     * a different intention and renders again, which is the whole point -- the
+     * customer who genuinely wants a second photograph must be able to have
+     * one.
+     *
+     * Null for the rows that predate this, and for any caller that sends no
+     * key; the unique index below is partial so those neither collide nor
+     * dedupe.
+     */
+    requestKey: text('request_key'),
+
     status: userCompanionStatus('status').notNull().default('generating'),
 
     /** The provider's async job id, kept only so an in-flight one can be polled. */
@@ -3878,7 +3916,17 @@ export const userCompanionPhotos = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index('user_companion_photos_companion_created_idx').on(t.companionId, t.createdAt)],
+  (t) => [
+    index('user_companion_photos_companion_created_idx').on(t.companionId, t.createdAt),
+    /* One photograph per named intention. The backstop under the read. */
+    uniqueIndex('user_companion_photos_request_key_idx')
+      .on(t.companionId, t.requestKey)
+      .where(sql`${t.requestKey} IS NOT NULL`),
+    check(
+      'user_companion_photos_request_key_format',
+      sql`${t.requestKey} IS NULL OR ${t.requestKey} ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{7,99}$'`,
+    ),
+  ],
 );
 
 export type UserCompanionPhotoRow = typeof userCompanionPhotos.$inferSelect;

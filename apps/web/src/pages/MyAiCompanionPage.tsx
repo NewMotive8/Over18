@@ -16,6 +16,7 @@ import {
   watchRender,
   watchedRender,
   type MyAiPhotoAttempt,
+  newRequestKey,
 } from '../lib/myAiRender';
 import { useCustomerEconomy } from '../lib/customerEconomy.adapter';
 import CreatingPortrait from '../components/my-ai/CreatingPortrait';
@@ -136,6 +137,8 @@ export default function MyAiCompanionPage() {
    * a request that was never sent cannot be the one that wins a race.
    */
   const creating = useRef(false);
+  /** This intention's name, kept across a retry of it. See `createPhoto`. */
+  const pendingKey = useRef<string | null>(null);
 
   /** Set on unmount so a poll in flight cannot update a dead component. */
   const live = useRef(true);
@@ -277,8 +280,27 @@ export default function MyAiCompanionPage() {
     setStarting(true);
     setNotice(null);
     setNoticeNeedsCredits(false);
+    /*
+     * -- ONE KEY PER INTENTION, HELD UNTIL ONE LANDS ------------------------
+     *
+     * The server pays a provider per render, so it deduplicates on this key:
+     * send the same one twice and the second answer is the photograph the
+     * first attempt made. The key therefore has to survive a RETRY of this
+     * attempt, which is why it lives in a ref rather than a local -- a
+     * response lost on the way back must not become a second photograph when
+     * the customer presses again.
+     *
+     * Cleared only on success. A new tap after one has landed gets a new key
+     * and a new photograph, which is the point: refusing a second photograph
+     * is not idempotency, it is a broken product.
+     */
+    pendingKey.current ??= newRequestKey();
     try {
-      const { photo } = await myAiApi.createPhoto(id, input);
+      const { photo } = await myAiApi.createPhoto(id, {
+        ...input,
+        requestKey: pendingKey.current,
+      });
+      pendingKey.current = null;
       /*
        * ACCEPTED, AND FROM HERE IT OUTLIVES THIS SCREEN. Handed to the shell's
        * watcher by id, so the customer who goes off to chat — which is exactly

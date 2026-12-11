@@ -221,17 +221,63 @@ describe('My AI pricing', () => {
     });
 
     it('gives back a reservation for a photo that was never even recorded', () => {
-      const routes = read('../routes/my-ai.ts');
-      expect(routes).toContain('releasePhotoCharge');
+      /*
+       * THE DATABASE DOES THIS NOW, not a hand-rolled compensation.
+       *
+       * The charge and the row are written in ONE transaction, so a failure
+       * to record the photograph rolls the reservation back with it -- there
+       * is no window in which Credits are held against work that will never
+       * run, and no release for anybody to forget to call. Exercised for real
+       * against Postgres in `my-ai-money.test.ts`; this holds the shape.
+       */
+      const photos = read('../services/my-ai/my-ai-photos.ts');
+      const start = photos.indexOf('export async function startPhotoRender');
+      const body = photos.slice(start);
+      expect(body).toContain('return db.transaction(async (tx) => {');
+      // Both inside it, and the charge before the row.
+      expect(body.indexOf('await chargePhoto(tx,')).toBeLessThan(
+        body.indexOf('await createPhoto(tx,'),
+      );
+      // No try/catch putting the charge back by hand: the rollback is the
+      // mechanism, and a handler here would swallow a failure it cannot undo.
+      // Matched on the syntax, not the word, which also appears in the note
+      // explaining why there is none.
+      expect(body.slice(0, body.indexOf("return { kind: 'started'"))).not.toMatch(/\}\s*catch/);
     });
 
     it('charges only after ownership and readiness are settled', () => {
+      /*
+       * Ordering, still: a request refused for not being yours, or for a
+       * companion the provider never saved, must not have moved money first.
+       * Those two checks are in the route; the charge moved into the service
+       * the route calls, so the ordering is now across that boundary.
+       */
       const routes = read('../routes/my-ai.ts');
       const notYours = routes.indexOf("error: 'not_found', message: 'Companion not found.'");
       const notReady = routes.indexOf("error: 'companion_not_ready'");
-      const charge = routes.indexOf('const charged = await chargePhoto(');
-      expect(notYours).toBeLessThan(charge);
-      expect(notReady).toBeLessThan(charge);
+      const start = routes.indexOf('const started = await startPhotoRender(');
+      expect(notYours).toBeLessThan(start);
+      expect(notReady).toBeLessThan(start);
+      // And nothing charges in the route any more, so there is no second path.
+      expect(routes).not.toContain('await chargePhoto(');
+    });
+
+    it('refuses a second concurrent render before it charges for one', () => {
+      /*
+       * The order inside the lock. A request refused as concurrent must not
+       * have reserved Credits on the way to being refused -- and the replay
+       * check has to come FIRST of all, or a retried request is told it is a
+       * second render instead of being given the photograph it already made.
+       */
+      const photos = read('../services/my-ai/my-ai-photos.ts');
+      const body = photos.slice(photos.indexOf('export async function startPhotoRender'));
+      const lock = body.indexOf('pg_advisory_xact_lock');
+      const replay = body.indexOf("return { kind: 'replayed'");
+      const concurrent = body.indexOf("error: 'already_generating'");
+      const charge = body.indexOf('await chargePhoto(tx,');
+      expect(lock).toBeLessThan(replay);
+      expect(replay).toBeLessThan(concurrent);
+      expect(concurrent).toBeLessThan(charge);
     });
   });
 
@@ -250,8 +296,16 @@ describe('My AI pricing', () => {
       expect(economy).toContain("{ ok: false, reason: 'free' }");
       const routes = read('../routes/my-ai.ts');
       // The NUMBER is checked, not just `ok`: zero-Credit creation is an
-      // enabled price, and the framework refuses a hold below 1.
-      expect(routes).toContain('if (economy.creation.ok && economy.creation.credits > 0) {');
+      // enabled price, and the framework refuses a hold below 1. Decided in
+      // the route and passed to `startCompanion`, which charges inside the
+      // transaction that also inserts her.
+      expect(routes).toContain('chargeable: economy.creation.ok && economy.creation.credits > 0,');
+      const service = read('../services/my-ai/my-ai-service.ts');
+      const body = service.slice(service.indexOf('export async function startCompanion'));
+      expect(body).toContain('if (input.chargeable) {');
+      expect(body.indexOf('chargeCompanionCreation(tx,')).toBeLessThan(
+        body.indexOf('createCompanion(tx,'),
+      );
     });
 
     it('captures at once rather than holding Credits across the render', () => {

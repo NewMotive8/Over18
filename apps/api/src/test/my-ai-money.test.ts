@@ -162,13 +162,25 @@ async function account(credits: number) {
 async function companion(
   userId: string,
   over: {
-    grant?: { expiresAt?: Date; photosRemaining?: number; creditCost?: number } | null;
+    grant?: {
+      expiresAt?: Date;
+      photosRemaining?: number;
+      creditCost?: number;
+      /**
+       * `undefined` takes the default; `null` is a grant made BEFORE the
+       * server recorded durations, which is every grant already in the
+       * database and the backward-compatibility case.
+       */
+      durationMinutes?: number | null;
+    } | null;
   } = {},
 ) {
   const grant = over.grant === null ? null : {
     expiresAt: over.grant?.expiresAt ?? new Date(Date.now() + 60 * 60 * 1000),
     photosRemaining: over.grant?.photosRemaining ?? 1,
     creditCost: over.grant?.creditCost ?? 0,
+    durationMinutes:
+      over.grant && 'durationMinutes' in over.grant ? over.grant.durationMinutes! : 60,
   };
   const [row] = await ctx.db
     .insert(userCompanions)
@@ -200,6 +212,7 @@ async function companion(
       offerExpiresAt: grant?.expiresAt ?? null,
       offerPhotosRemaining: grant?.photosRemaining ?? null,
       offerCreditCost: grant?.creditCost ?? null,
+      offerDurationMinutes: grant?.durationMinutes ?? null,
     })
     .returning();
   return row;
@@ -590,7 +603,12 @@ describe('what the client is told about the offer', () => {
     const body = res.json<{
       companions: {
         id: string;
-        offer: { expiresAt: string; photosRemaining: number; creditCost: number } | null;
+        offer: {
+          expiresAt: string;
+          durationMinutes: number | null;
+          photosRemaining: number;
+          creditCost: number;
+        } | null;
         photoCredits: number | null;
       }[];
       serverTime: string;
@@ -598,6 +616,9 @@ describe('what the client is told about the offer', () => {
 
     expect(body.companions[0]!.offer).toEqual({
       expiresAt: her.offerExpiresAt!.toISOString(),
+      // The configured window, recorded on her grant rather than inferred by
+      // the client from the two instants on her row.
+      durationMinutes: 60,
       photosRemaining: 1,
       creditCost: 0,
     });
@@ -777,5 +798,397 @@ describe('creating a companion', () => {
       },
     });
     expect(await balanceOf(me.id)).toBe(100);
+  });
+});
+
+/**
+ * ── STARTING A RENDER, AGAINST A REAL DATABASE ──────────────────────────────
+ *
+ * These exercise `startPhotoRender`, which is where the one-at-a-time guard,
+ * the pricing and the row became a single atomic step. They have to run
+ * against Postgres rather than a fake: what is under test is an advisory lock,
+ * a conditional update and a partial unique index, none of which exist in a
+ * stub, and every one of which is the actual mechanism the promise rests on.
+ *
+ * The concurrency tests fire two calls at once from one process. That is a
+ * weaker race than two instances behind a load balancer, but it exercises the
+ * same lock -- `pg_advisory_xact_lock` is held in the DATABASE, so two
+ * connections contend for it exactly as two servers would.
+ */
+const startFor = async (
+  userId: string,
+  companionId: string,
+  over: { requestKey?: string | null; prompt?: string } = {},
+) => {
+  const { startPhotoRender } = await import('../services/my-ai/my-ai-photos.js');
+  return startPhotoRender(
+    ctx.db,
+    { enabled: true },
+    {
+      userId,
+      companionId,
+      requestKey: over.requestKey ?? null,
+      prompt: over.prompt ?? 'A photograph of her by the window.',
+      style: 'glam',
+    },
+  );
+};
+
+const photoRows = async (companionId: string) =>
+  (
+    await q<{ id: string; request_key: string | null; status: string; offer_claim: boolean }>(
+      `SELECT id, request_key, status, offer_claim FROM user_companion_photos
+        WHERE companion_id = $1 ORDER BY created_at`,
+      [companionId],
+    )
+  ).rows;
+
+const offerRow = async (companionId: string) =>
+  (
+    await q<{ offer_photos_remaining: number | null; offer_duration_minutes: number | null }>(
+      `SELECT offer_photos_remaining, offer_duration_minutes FROM user_companions WHERE id = $1`,
+      [companionId],
+    )
+  ).rows[0]!;
+
+describe('one render at a time, enforced rather than hoped for', () => {
+  it('lets exactly one of two simultaneous requests through', async () => {
+    /*
+     * THE DEFECT THIS REPLACES. The guard used to be a SELECT followed by an
+     * insert: two requests arriving together both counted zero renders in
+     * flight, both passed, and both went to the provider. The entitlement
+     * survived it -- its claim is a conditional update -- but the loser was
+     * charged the ordinary price for a photograph nobody asked for.
+     */
+    await publishRuleset();
+    const { id } = await account(200);
+    const her = await companion(id);
+
+    const [a, b] = await Promise.all([startFor(id, her.id), startFor(id, her.id)]);
+
+    const kinds = [a.kind, b.kind].sort();
+    expect(kinds).toEqual(['refused', 'started']);
+    const refused = a.kind === 'refused' ? a : b.kind === 'refused' ? b : null;
+    expect(refused!.error).toBe('already_generating');
+
+    // One row, so one provider render, so one thing to pay for.
+    expect(await photoRows(her.id)).toHaveLength(1);
+    // And one entitlement spent, not two.
+    expect((await offerRow(her.id)).offer_photos_remaining).toBe(0);
+  });
+
+  it('charges only the request that actually started, with four at once', async () => {
+    /*
+     * The money version of the same race, with the offer already spent so
+     * every request would be CHARGED. Four, because a lock that serialises
+     * two can still be wrong about the third.
+     */
+    await publishRuleset();
+    const { id } = await account(200);
+    const her = await companion(id, { grant: { photosRemaining: 0 } });
+    const before = await balanceOf(id);
+
+    const results = await Promise.all([
+      startFor(id, her.id),
+      startFor(id, her.id),
+      startFor(id, her.id),
+      startFor(id, her.id),
+    ]);
+
+    expect(results.filter((r) => r.kind === 'started')).toHaveLength(1);
+    expect(results.filter((r) => r.kind === 'refused')).toHaveLength(3);
+    expect(await photoRows(her.id)).toHaveLength(1);
+    // Exactly one price reserved, not four.
+    expect(await balanceOf(id)).toBe(before - PHOTO_PRICE);
+  });
+
+  it('counts renders per ACCOUNT, not per companion', async () => {
+    // Two companions, one customer: the brake exists because each render costs
+    // money at the provider, and the provider does not bill per companion.
+    await publishRuleset();
+    const { id } = await account(200);
+    const [one, two] = [await companion(id), await companion(id)];
+
+    expect((await startFor(id, one.id)).kind).toBe('started');
+    const second = await startFor(id, two.id);
+    expect(second.kind).toBe('refused');
+    expect(second.kind === 'refused' && second.error).toBe('already_generating');
+  });
+
+  it('does not let one customer block another', async () => {
+    await publishRuleset();
+    const mine = await account(200);
+    const theirs = await account(200);
+    const hers = await companion(mine.id);
+    const his = await companion(theirs.id);
+
+    const [a, b] = await Promise.all([startFor(mine.id, hers.id), startFor(theirs.id, his.id)]);
+    expect([a.kind, b.kind]).toEqual(['started', 'started']);
+  });
+
+  it('holds no Credits against a photograph it could not even record', async () => {
+    /*
+     * THE ROLLBACK, EXERCISED RATHER THAN DESCRIBED.
+     *
+     * The route used to release the charge by hand if the insert threw. Now
+     * the charge and the row are one transaction, so the database undoes it --
+     * and this is the only test that can tell the difference, because a
+     * forgotten release looks identical until the insert actually fails.
+     *
+     * A companion id that does not exist charges the ordinary price (there is
+     * no grant to claim) and then fails the foreign key on the way in.
+     */
+    await publishRuleset();
+    const { id } = await account(200);
+    const before = await balanceOf(id);
+    const missing = '00000000-0000-4000-8000-0000000000ff';
+
+    await expect(startFor(id, missing)).rejects.toThrow();
+
+    // Not reserved, not captured, not "released later": never left the wallet.
+    expect(await balanceOf(id)).toBe(before);
+    expect(await photoRows(missing)).toHaveLength(0);
+    // And the slot is free, so the customer is not locked out by the failure.
+    expect((await startFor(id, (await companion(id)).id)).kind).toBe('started');
+  });
+
+  it('frees the slot once the render has settled', async () => {
+    await publishRuleset();
+    const { id } = await account(200);
+    const her = await companion(id, { grant: { photosRemaining: 2 } });
+
+    const first = await startFor(id, her.id);
+    expect(first.kind).toBe('started');
+    await q(`UPDATE user_companion_photos SET status = 'ready' WHERE companion_id = $1`, [her.id]);
+
+    expect((await startFor(id, her.id)).kind).toBe('started');
+    expect(await photoRows(her.id)).toHaveLength(2);
+  });
+});
+
+describe('one photograph per request, however many times it is sent', () => {
+  it('answers a repeated request with the photograph it already made', async () => {
+    await publishRuleset();
+    const { id } = await account(200);
+    const her = await companion(id);
+
+    const first = await startFor(id, her.id, { requestKey: 'tap-0001-aaaa' });
+    expect(first.kind).toBe('started');
+
+    const again = await startFor(id, her.id, { requestKey: 'tap-0001-aaaa' });
+    expect(again.kind).toBe('replayed');
+    expect(again.kind === 'replayed' && again.photo.id).toBe(
+      first.kind === 'started' ? first.photo.id : null,
+    );
+
+    // One render to pay for, and the entitlement spent once.
+    expect(await photoRows(her.id)).toHaveLength(1);
+    expect((await offerRow(her.id)).offer_photos_remaining).toBe(0);
+  });
+
+  it('does not charge the replay', async () => {
+    /*
+     * The case that costs money: the offer is spent, so a second render would
+     * be billed at the ordinary price. A retried POST must not buy one.
+     */
+    await publishRuleset();
+    const { id } = await account(200);
+    const her = await companion(id, { grant: { photosRemaining: 0 } });
+    const before = await balanceOf(id);
+
+    expect((await startFor(id, her.id, { requestKey: 'tap-0002-bbbb' })).kind).toBe('started');
+    const charged = await balanceOf(id);
+    expect(charged).toBe(before - PHOTO_PRICE);
+
+    expect((await startFor(id, her.id, { requestKey: 'tap-0002-bbbb' })).kind).toBe('replayed');
+    // Not a second reservation.
+    expect(await balanceOf(id)).toBe(charged);
+    expect(await photoRows(her.id)).toHaveLength(1);
+  });
+
+  it('is not defeated by two copies of one submission arriving together', async () => {
+    /*
+     * The dedupe read happens UNDER the account lock, so the second copy
+     * cannot miss a row the first has not committed yet. Without the lock this
+     * is the case that produces two renders and one violated unique index.
+     */
+    await publishRuleset();
+    const { id } = await account(200);
+    const her = await companion(id);
+
+    const [a, b] = await Promise.all([
+      startFor(id, her.id, { requestKey: 'tap-0003-cccc' }),
+      startFor(id, her.id, { requestKey: 'tap-0003-cccc' }),
+    ]);
+
+    expect([a.kind, b.kind].sort()).toEqual(['replayed', 'started']);
+    expect(await photoRows(her.id)).toHaveLength(1);
+    expect((await offerRow(her.id)).offer_photos_remaining).toBe(0);
+  });
+
+  it('still lets somebody have a SECOND photograph on purpose', async () => {
+    /*
+     * The requirement idempotency most easily breaks. A different key is a
+     * different intention and renders again -- otherwise the feature is "you
+     * may have one photograph, ever", which is not what was asked for.
+     */
+    await publishRuleset();
+    const { id } = await account(200);
+    const her = await companion(id, { grant: { photosRemaining: 2 } });
+
+    expect((await startFor(id, her.id, { requestKey: 'tap-0004-dddd' })).kind).toBe('started');
+    await q(`UPDATE user_companion_photos SET status = 'ready' WHERE companion_id = $1`, [her.id]);
+
+    const second = await startFor(id, her.id, { requestKey: 'tap-0005-eeee' });
+    expect(second.kind).toBe('started');
+    expect(await photoRows(her.id)).toHaveLength(2);
+    expect((await offerRow(her.id)).offer_photos_remaining).toBe(0);
+  });
+
+  it('keeps a key to its own companion', async () => {
+    // Keys are scoped per companion, so the same one on a different companion
+    // is a different intention rather than a collision.
+    await publishRuleset();
+    const { id } = await account(200);
+    const one = await companion(id);
+    const two = await companion(id);
+
+    expect((await startFor(id, one.id, { requestKey: 'tap-0006-ffff' })).kind).toBe('started');
+    await q(`UPDATE user_companion_photos SET status = 'ready'`);
+    expect((await startFor(id, two.id, { requestKey: 'tap-0006-ffff' })).kind).toBe('started');
+  });
+
+  it('deduplicates nothing when no key is sent, as it always did', async () => {
+    /*
+     * BACKWARD COMPATIBILITY. A caller that sends no key gets what every
+     * caller got before this existed: no deduplication, and a NULL that the
+     * partial index ignores rather than collides on.
+     */
+    await publishRuleset();
+    const { id } = await account(200);
+    const her = await companion(id, { grant: { photosRemaining: 2 } });
+
+    expect((await startFor(id, her.id)).kind).toBe('started');
+    await q(`UPDATE user_companion_photos SET status = 'ready' WHERE companion_id = $1`, [her.id]);
+    expect((await startFor(id, her.id)).kind).toBe('started');
+
+    const rows = await photoRows(her.id);
+    expect(rows).toHaveLength(2);
+    expect(rows.every((r) => r.request_key === null)).toBe(true);
+  });
+
+  it('is backed by the database, not only by the read', async () => {
+    // The read under the lock is what makes a replay fast; this index is what
+    // makes it true even if somebody later removes the lock.
+    await publishRuleset();
+    const { id } = await account(200);
+    const her = await companion(id);
+    await startFor(id, her.id, { requestKey: 'tap-0007-gggg' });
+
+    await expect(
+      q(
+        `INSERT INTO user_companion_photos (companion_id, prompt, style, status, request_key)
+         VALUES ($1, 'x', 'glam', 'generating', 'tap-0007-gggg')`,
+        [her.id],
+      ),
+    ).rejects.toThrow(/user_companion_photos_request_key_idx|duplicate key/);
+  });
+
+  it('refuses a malformed key at the column, not just in the validator', async () => {
+    const { id } = await account(0);
+    const her = await companion(id);
+    for (const bad of ['short', '', 'has space in it', 'a'.repeat(101)]) {
+      await expect(
+        q(
+          `INSERT INTO user_companion_photos (companion_id, prompt, style, status, request_key)
+           VALUES ($1, 'x', 'glam', 'generating', $2)`,
+          [her.id, bad],
+        ),
+      ).rejects.toThrow(/request_key_format/);
+    }
+  });
+});
+
+describe('the offer records how long it was granted for', () => {
+  it('carries the configured duration onto the grant', async () => {
+    /*
+     * THE NUMBER THE CUSTOMER READS, traced from the operator's field to the
+     * grant. It used to be inferred client-side from `expiresAt - createdAt`,
+     * which is the configured window plus the provider's save time -- so the
+     * sentence was a guess about a value typed exactly.
+     */
+    const { grantFrom, readMyAiEconomy } = await import(
+      '../services/my-ai/my-ai-economy.js'
+    );
+    for (const minutes of [1_440, 360, 65, 1]) {
+      await truncateAll(ctx);
+      await publishRuleset({ offer: { minutes } });
+      const economy = await readMyAiEconomy(ctx.db, { enabled: true });
+      const madeAt = new Date('2026-12-11T09:00:00.000Z');
+      const grant = grantFrom(economy, madeAt)!;
+
+      expect(grant.durationMinutes).toBe(minutes);
+      // And the expiry is still that duration from the stamp, as before.
+      expect(grant.expiresAt.getTime() - madeAt.getTime()).toBe(minutes * 60_000);
+    }
+  });
+
+  it('sends the stored duration to the customer, exactly', async () => {
+    const { toWire } = await import('../services/my-ai/my-ai-service.js');
+    await publishRuleset();
+    const { id } = await account(0);
+    const her = await companion(id, { grant: { durationMinutes: 360 } });
+
+    const wire = toWire(her, new Date(), 20);
+    expect(wire.offer).not.toBeNull();
+    expect(wire.offer!.durationMinutes).toBe(360);
+    expect(wire.offer!.expiresAt).toBe(her.offerExpiresAt!.toISOString());
+  });
+
+  it('leaves an older grant intact, with no duration invented for it', async () => {
+    /*
+     * BACKWARD COMPATIBILITY, which is the reason this column is outside the
+     * all-or-none check on the other five. Every grant already in the database
+     * has a real offer and no recorded duration. It must still be an offer,
+     * still count down, and still refuse to pretend it knows its own length --
+     * backfilling one would mean storing the inference that was removed.
+     */
+    const { toWire } = await import('../services/my-ai/my-ai-service.js');
+    await publishRuleset();
+    const { id } = await account(0);
+    const her = await companion(id, { grant: { durationMinutes: null } });
+
+    expect((await offerRow(her.id)).offer_duration_minutes).toBeNull();
+
+    const wire = toWire(her, new Date(), 20);
+    expect(wire.offer).not.toBeNull();
+    expect(wire.offer!.durationMinutes).toBeNull();
+    expect(wire.offer!.photosRemaining).toBe(1);
+    expect(wire.offer!.creditCost).toBe(0);
+  });
+
+  it("still spends an older grant's entitlement normally", async () => {
+    // The offer columns that DO exist are untouched by this change, so a grant
+    // made before it works exactly as it did.
+    await publishRuleset();
+    const { id } = await account(200);
+    const her = await companion(id, { grant: { durationMinutes: null } });
+    const before = await balanceOf(id);
+
+    const started = await startFor(id, her.id);
+    expect(started.kind).toBe('started');
+    expect((await offerRow(her.id)).offer_photos_remaining).toBe(0);
+    // Free, because her grant says zero -- not charged for want of a duration.
+    expect(await balanceOf(id)).toBe(before);
+  });
+
+  it('refuses a duration that is not a real length', async () => {
+    const { id } = await account(0);
+    const her = await companion(id);
+    for (const bad of [0, -1, -1_440]) {
+      await expect(
+        q(`UPDATE user_companions SET offer_duration_minutes = $2 WHERE id = $1`, [her.id, bad]),
+      ).rejects.toThrow(/offer_duration_minutes/);
+    }
   });
 });

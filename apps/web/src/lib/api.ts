@@ -184,7 +184,12 @@ export const myAiApi = {
    */
   createPhoto(
     id: string,
-    body: { prompt?: string; style: string; outfit?: string },
+    /*
+     * `requestKey` NAMES THE INTENTION, not the attempt. Send the same one
+     * again and the server answers with the photograph the first attempt
+     * made, rather than starting a second render we pay the provider for.
+     */
+    body: { prompt?: string; style: string; outfit?: string; requestKey?: string },
   ): Promise<{ photo: MyAiPhoto }> {
     return request<{ photo: MyAiPhoto }>(`/api/my-ai/${encodeURIComponent(id)}/photos`, {
       method: 'POST',

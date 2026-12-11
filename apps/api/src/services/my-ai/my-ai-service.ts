@@ -1,11 +1,12 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import type { MyAiCompanion, MyAiDraft } from '@over18/shared';
-import type { Db } from '../../db/client.js';
+import type { Db, Queryable } from '../../db/client.js';
 import { userCompanions, type UserCompanionRow } from '../../db/schema.js';
 import type { CommerceEnv, MyAiEnv } from '../../env.js';
 import { downloadImage, removeImage } from './media.js';
+import { chargeCompanionCreation } from './my-ai-charging.js';
 import { grantFrom, offerEligible, readMyAiEconomy } from './my-ai-economy.js';
-import { photoPathsFor } from './my-ai-photos.js';
+import { generationLockKey, photoPathsFor } from './my-ai-photos.js';
 import { toOhPayload, type OhCharacterPayload } from './oh-mapping.js';
 import {
   generateCharacter,
@@ -127,6 +128,14 @@ export function toWire(
       row.offerExpiresAt.getTime() > now.getTime()
         ? {
             expiresAt: row.offerExpiresAt.toISOString(),
+            /*
+             * Null for a grant made before the column existed. Those rows are
+             * real offers whose length was never recorded, and inventing one
+             * from the expiry is the inference this column replaced -- so the
+             * UI is told nothing rather than told a guess. Its countdown comes
+             * from `expiresAt`, which every grant has.
+             */
+            durationMinutes: row.offerDurationMinutes,
             photosRemaining: row.offerPhotosRemaining,
             creditCost: row.offerCreditCost,
           }
@@ -141,7 +150,7 @@ export function toWire(
   };
 }
 
-export function listCompanions(db: Db, userId: string): Promise<UserCompanionRow[]> {
+export function listCompanions(db: Queryable, userId: string): Promise<UserCompanionRow[]> {
   return db
     .select()
     .from(userCompanions)
@@ -172,7 +181,7 @@ export async function getCompanion(
  * rather than losing her entirely.
  */
 export async function createCompanion(
-  db: Db,
+  db: Queryable,
   userId: string,
   draft: MyAiDraft,
 ): Promise<UserCompanionRow> {
@@ -448,6 +457,7 @@ export async function runGeneration(deps: GenerationDeps, companionId: string): 
         offerKey: grant?.offerKey ?? null,
         offerRulesetVersion: grant?.rulesetVersion ?? null,
         offerExpiresAt: grant?.expiresAt ?? null,
+        offerDurationMinutes: grant?.durationMinutes ?? null,
         offerPhotosRemaining: grant?.photosRemaining ?? null,
         offerCreditCost: grant?.creditCost ?? null,
         errorMessage: null,
@@ -656,4 +666,57 @@ export async function deletePortrait(
 
   await removeImage(row.imagePath, storageDir);
   return true;
+}
+
+/**
+ * ── STARTING A COMPANION: ONE AT A TIME, ATOMICALLY ─────────────────────────
+ *
+ * The same defect the photograph path had, and the same fix. Reading the
+ * outstanding count and then inserting is two statements, and two requests
+ * arriving together both read zero and both insert -- so the brake that exists
+ * because each render costs real money at the provider could be walked past by
+ * anybody with two tabs.
+ *
+ * The lock is the SAME key the photograph path takes, so "this customer is
+ * starting a generation" means one thing across both. A companion and a
+ * photograph still count separately -- they are separate counters, and a
+ * customer waiting on her portrait is not thereby barred from nothing -- but
+ * the two requests cannot interleave while deciding.
+ *
+ * Creation is not deduplicated by a request key. A photograph is one
+ * intention repeated; a companion is a form submission the wizard holds until
+ * it is answered, and the one-at-a-time guard already stops a second one.
+ */
+export async function startCompanion(
+  db: Db,
+  commerce: Pick<CommerceEnv, 'enabled'>,
+  input: { userId: string; requestId?: string | null; draft: MyAiDraft; chargeable: boolean },
+): Promise<
+  | { kind: 'started'; companion: UserCompanionRow }
+  | { kind: 'refused'; status: number; error: string; message: string }
+> {
+  return db.transaction(async (tx) => {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${generationLockKey(input.userId)}, 0))`,
+    );
+
+    const mine = await listCompanions(tx, input.userId);
+    if (mine.some((row) => row.status === 'generating')) {
+      return {
+        kind: 'refused',
+        status: 409,
+        error: 'already_generating',
+        message: 'One of your companions is still being created. Give her a moment.',
+      };
+    }
+
+    if (input.chargeable) {
+      const paid = await chargeCompanionCreation(tx, commerce, input.userId, input.requestId ?? null);
+      if (!paid.ok) {
+        return { kind: 'refused', status: paid.status, error: paid.error, message: paid.message };
+      }
+    }
+
+    return { kind: 'started', companion: await createCompanion(tx, input.userId, input.draft) };
+  });
 }

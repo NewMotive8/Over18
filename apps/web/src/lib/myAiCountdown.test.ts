@@ -98,7 +98,10 @@ describe('the free-photo countdown', () => {
       expiresAt: string | null,
       photosRemaining = 1,
     ): Pick<MyAiCompanion, 'offer'> => ({
-      offer: expiresAt === null ? null : { expiresAt, photosRemaining, creditCost: 0 },
+      offer:
+        expiresAt === null
+          ? null
+          : { expiresAt, durationMinutes: 1_440, photosRemaining, creditCost: 0 },
     });
 
     it('is on while there is time, and off the moment there is not', () => {

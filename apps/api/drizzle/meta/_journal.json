@@ -477,6 +477,13 @@
       "when": 1796947644601,
       "tag": "0067_my_ai_profile_photo",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1796947645601,
+      "tag": "0068_my_ai_offer_duration_request_key",
+      "breakpoints": true
     }
   ]
 }

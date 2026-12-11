@@ -4,13 +4,13 @@ import {
   MY_AI_INTRO_OUTFITS,
   MY_AI_OUTFITS,
   msUntil,
-  offerTimeLeft,
   offerWindowLabel,
   outfitLabel,
   outfitSetting,
+  MY_AI_REQUEST_KEY_RE,
 } from '@over18/shared';
 import { galleryOrder } from '../components/my-ai/PhotoGrid';
-import { landedPhoto } from './myAiRender';
+import { landedPhoto, newRequestKey } from './myAiRender';
 import type { MyAiPhoto } from '@over18/shared';
 
 /**
@@ -135,9 +135,10 @@ describe('the invitation', () => {
   it('says how long the offer runs from her own grant, not from a constant', () => {
     /*
      * "Available for 24 hours" is `welcome_wardrobe.durationMinutes`, which an
-     * operator can change. Measured off her own grant, so it follows.
+     * operator can change. Read off her grant, where the server recorded it,
+     * so it follows -- and is not inferred from the instants on her row.
      */
-    expect(intro()).toContain('offerWindowLabel(companion.offer.expiresAt, companion.createdAt)');
+    expect(intro()).toContain('offerWindowLabel(companion.offer?.durationMinutes ?? null)');
   });
 
   it('explains that a gallery exists, which is the other half of its job', () => {
@@ -189,7 +190,7 @@ describe('the invitation', () => {
    */
   it('runs the countdown off the server clock on its own tick', () => {
     const page = intro();
-    expect(page).toContain('offerTimeLeft(deadline, madeAt, clock)');
+    expect(page).toContain('msUntil(deadline, clock)');
     expect(page).toContain('window.setInterval');
     expect(page).not.toContain('msLeft: number | null;');
   });
@@ -450,56 +451,51 @@ describe('the invitation prices the button it is about to charge for', () => {
 
 describe('how long the offer runs, in words', () => {
   /*
-   * The grant is stamped when the provider finishes saving her, a little after
-   * her row was inserted -- so every measurement below carries the lag a real
-   * one does, and must still read as the number an operator typed.
+   * THE NUMBER IS NOT DERIVED ANY MORE. Her grant records the minutes an
+   * operator configured, so this only chooses the unit. It used to be measured
+   * as `expiresAt - createdAt`, which is the configured window plus however
+   * long the provider took to save her -- a guess, in a sentence the customer
+   * reads, about a value somebody typed exactly. The snapping and its
+   * tolerance are gone with it, and so is the whole class of bug where the
+   * sentence and the clock beside it disagreed.
    */
-  const made = '2026-12-11T09:00:00.000Z';
-  const after = (minutes: number, lagSeconds = 41) =>
-    new Date(Date.parse(made) + minutes * 60_000 + lagSeconds * 1_000).toISOString();
-
-  it('reads back the configured window rather than a constant', () => {
-    expect(offerWindowLabel(after(1_440), made)).toBe('24 hours');
-    expect(offerWindowLabel(after(360), made)).toBe('6 hours');
-    expect(offerWindowLabel(after(60), made)).toBe('1 hour');
-  });
-
-  it('does not turn a 30-minute offer into "31 minutes"', () => {
-    expect(offerWindowLabel(after(30), made)).toBe('30 minutes');
-    expect(offerWindowLabel(after(15), made)).toBe('15 minutes');
-    expect(offerWindowLabel(after(5), made)).toBe('5 minutes');
+  it('reads the configured window back, whatever it is', () => {
+    expect(offerWindowLabel(1_440)).toBe('24 hours');
+    expect(offerWindowLabel(360)).toBe('6 hours');
+    expect(offerWindowLabel(60)).toBe('1 hour');
+    expect(offerWindowLabel(30)).toBe('30 minutes');
+    expect(offerWindowLabel(1)).toBe('1 minute');
   });
 
   it('says days once hours stop being a number anybody can read', () => {
-    expect(offerWindowLabel(after(2_880), made)).toBe('2 days');
-    expect(offerWindowLabel(after(4_320), made)).toBe('3 days');
+    expect(offerWindowLabel(2_880)).toBe('2 days');
+    expect(offerWindowLabel(4_320)).toBe('3 days');
     // 36 hours is not a whole number of days, so it stays in hours.
-    expect(offerWindowLabel(after(2_160), made)).toBe('36 hours');
+    expect(offerWindowLabel(2_160)).toBe('36 hours');
   });
 
-  /**
-   * The lag is the PROVIDER's time, not ours, and a bad day is not bounded by
-   * a good one. A save that took three minutes must not turn a day-long offer
-   * into "Available for 1443 minutes".
-   */
-  it('absorbs a slow save without reporting the lag as the offer', () => {
-    expect(offerWindowLabel(after(1_440, 180), made)).toBe('24 hours');
-    expect(offerWindowLabel(after(1_440, 420), made)).toBe('24 hours');
-    expect(offerWindowLabel(after(720, 180), made)).toBe('12 hours');
+  it("reports an operator's odd number exactly, with nothing rounded away", () => {
+    /*
+     * These are the cases the old inference could not get right: 65 minutes
+     * was within a tolerance of an hour, and 1443 was a day plus a slow save.
+     * Reading a stored number makes all of them trivial, which is the point.
+     */
+    expect(offerWindowLabel(65)).toBe('65 minutes');
+    expect(offerWindowLabel(90)).toBe('90 minutes');
+    expect(offerWindowLabel(1_443)).toBe('1443 minutes');
   });
 
-  it('still reports an operator\'s odd number rather than rounding it away', () => {
-    // The tolerance has a floor, so a short window keeps its exact value.
-    expect(offerWindowLabel(after(65), made)).toBe('65 minutes');
-    expect(offerWindowLabel(after(90), made)).toBe('90 minutes');
-    expect(offerWindowLabel(after(45), made)).toBe('45 minutes');
-  });
-
-  it('says nothing at all rather than "Available for 0 hours"', () => {
-    expect(offerWindowLabel(made, made)).toBeNull();
-    expect(offerWindowLabel(after(-60), made)).toBeNull();
-    expect(offerWindowLabel('not a date', made)).toBeNull();
-    expect(offerWindowLabel(after(60), 'not a date')).toBeNull();
+  it('says nothing at all for a grant whose duration was never recorded', () => {
+    /*
+     * Every grant made before the server stored this has a real offer and a
+     * null duration. The sentence is omitted; the COUNTDOWN still runs,
+     * because that comes from the expiry, which those rows do have. Inventing
+     * a number here is exactly the inference that was removed.
+     */
+    expect(offerWindowLabel(null)).toBeNull();
+    expect(offerWindowLabel(0)).toBeNull();
+    expect(offerWindowLabel(-60)).toBeNull();
+    expect(offerWindowLabel(Number.NaN)).toBeNull();
   });
 });
 
@@ -572,58 +568,69 @@ describe('a render that outlives the screen that started it', () => {
   });
 });
 
-describe('the countdown is capped at the window it belongs to', () => {
+describe('the countdown runs to her grant, and nothing adjusts it', () => {
   /*
-   * `expiresAt - createdAt` is always the configured window PLUS the seconds
-   * the provider took to save her, because the offer is stamped at the save.
-   * The sentence snaps those seconds away; the clock has to as well, or a
-   * screen states 24 hours and then counts down from more than 24 hours.
+   * ── WHY THERE IS NOTHING LEFT TO CAP ──────────────────────────────────────
+   *
+   * This block used to guard a clamp. The duration was inferred from
+   * `expiresAt - createdAt` -- the configured window plus the seconds the
+   * provider took to save her -- so the sentence snapped the lag away and the
+   * clock had to be capped to the same snapped value, or a screen stated 24
+   * hours over a clock reading 24:00:41.
+   *
+   * The server records the configured duration now. The sentence reads that
+   * number and the clock runs to the grant's own expiry, so the two cannot
+   * disagree and there is nothing to reconcile. These hold that: the clock is
+   * the plain remaining time, and no inference has crept back in.
    */
   const made = '2026-12-11T09:00:00.000Z';
   const madeMs = Date.parse(made);
-  const LAG = 41_000;
   const noSkew = { skewMs: 0 };
-  const expiry = (minutes: number) => new Date(madeMs + minutes * 60_000 + LAG).toISOString();
+  const ends = new Date(madeMs + 24 * 3_600_000).toISOString();
 
-  it('never reports more than the configured duration, at the worst instant there is', () => {
-    // Read at the very moment her row was inserted: before the stamp, even.
-    expect(offerTimeLeft(expiry(1_440), made, noSkew, madeMs)).toBe(1_440 * 60_000);
-    expect(offerTimeLeft(expiry(360), made, noSkew, madeMs)).toBe(360 * 60_000);
-    expect(offerTimeLeft(expiry(30), made, noSkew, madeMs)).toBe(30 * 60_000);
-    // Uncapped, every one of those would have been the window plus 41 seconds.
-    expect(msUntil(expiry(1_440), noSkew, madeMs)).toBe(1_440 * 60_000 + LAG);
+  it('shows the plain time until the instant the grant ends', () => {
+    expect(msUntil(ends, noSkew, madeMs)).toBe(24 * 3_600_000);
+    expect(msUntil(ends, noSkew, madeMs + 12 * 3_600_000)).toBe(12 * 3_600_000);
   });
 
-  it('only ever takes time away -- it cannot extend an offer', () => {
-    const halfway = madeMs + 12 * 3_600_000;
-    expect(offerTimeLeft(expiry(1_440), made, noSkew, halfway)).toBe(
-      msUntil(expiry(1_440), noSkew, halfway),
-    );
+  it('reaches zero exactly when the server says the offer is over', () => {
+    expect(msUntil(ends, noSkew, madeMs + 24 * 3_600_000)).toBe(0);
+    expect(msUntil(ends, noSkew, madeMs + 25 * 3_600_000)).toBe(0);
   });
 
-  it('still reaches zero exactly when the server says the offer is over', () => {
-    const ends = madeMs + 1_440 * 60_000 + LAG;
-    expect(offerTimeLeft(expiry(1_440), made, noSkew, ends)).toBe(0);
-    expect(offerTimeLeft(expiry(1_440), made, noSkew, ends + 60_000)).toBe(0);
-  });
-
-  it('falls back to the plain remaining time when the window is unreadable', () => {
-    const at = madeMs + 1_000;
-    expect(offerTimeLeft(expiry(1_440), 'not a date', noSkew, at)).toBe(
-      msUntil(expiry(1_440), noSkew, at),
-    );
+  it('is measured against the SERVER clock, not the phone in the hand', () => {
+    // A device two minutes fast must not retire the offer two minutes early.
+    expect(msUntil(ends, { skewMs: 120_000 }, madeMs)).toBe(24 * 3_600_000 + 120_000);
   });
 
   it('is what both surfaces that show a clock actually use', () => {
     const intro = read('../components/my-ai/IntroOfferPopup.tsx');
     const tile = read('../components/my-ai/OfferCountdown.tsx');
-    expect(intro).toContain('offerTimeLeft(deadline, madeAt, clock)');
-    expect(intro).not.toContain('msUntil(deadline, clock)');
-    expect(tile).toContain('offerTimeLeft(expiresAt, grantedAfter, clock)');
-    expect(tile).not.toContain('msUntil(expiresAt, clock)');
-    expect(read('../components/my-ai/CompanionTile.tsx')).toContain(
-      'grantedAfter={companion.createdAt}',
-    );
+    expect(intro).toContain('msUntil(deadline, clock)');
+    expect(tile).toContain('msUntil(expiresAt, clock)');
+  });
+
+  it('has no inference, snapping or tolerance anywhere near it', () => {
+    /*
+     * Named rather than described: these are the identifiers the removed
+     * machinery had, and the point of the fix is that they are gone from the
+     * shared package rather than merely unused by these two screens.
+     */
+    const shared = read('../../../../packages/shared/src/myAi.ts');
+    // Gone as code. The words survive only in the note explaining the removal,
+    // so the check is on what is callable, not on what is written.
+    expect(shared).not.toMatch(/export function offerWindowMinutes/);
+    expect(shared).not.toMatch(/export function offerTimeLeft/);
+    expect(shared).not.toMatch(/const tolerance|Math\.min\(left/);
+    // The label takes the stored minutes, not two instants to subtract.
+    expect(shared).toContain('export function offerWindowLabel(minutes: number | null)');
+  });
+
+  it('reads the duration off her grant, where the server put it', () => {
+    const intro = read('../components/my-ai/IntroOfferPopup.tsx');
+    expect(intro).toContain('offerWindowLabel(companion.offer?.durationMinutes ?? null)');
+    // Her creation time is no longer part of any offer arithmetic.
+    expect(intro).not.toContain('companion.createdAt');
   });
 });
 
@@ -708,5 +715,79 @@ describe('the shell watcher and her own screens never both announce', () => {
     expect(store).toContain('export function stopWatchingRender(companionId?: string)');
     // Releasing names the companion, so one page cannot cancel another's render.
     expect(store).toContain('if (companionId !== undefined && watched.companionId !== companionId) return;');
+  });
+});
+
+describe('one tap buys one photograph, however the network behaves', () => {
+  /*
+   * The server deduplicates on a key the client chooses, so the client's half
+   * of the promise is: one key per INTENTION, held across a retry of it, and a
+   * new one once a photograph has actually landed. Get that wrong in either
+   * direction and you have a product that either double-charges or refuses to
+   * take a second photograph at all.
+   */
+  const page = () => read('../pages/MyAiCompanionPage.tsx');
+
+  it('names the intention, and sends that name with the request', () => {
+    const file = page();
+    expect(file).toContain('pendingKey.current ??= newRequestKey();');
+    expect(file).toContain('requestKey: pendingKey.current,');
+  });
+
+  it('keeps the key in a ref, so a retry of this tap reuses it', () => {
+    /*
+     * A local would be a fresh key on every attempt, which is the same as
+     * having none: a lost response would buy a second photograph when the
+     * customer pressed again. `??=` is what makes it survive.
+     */
+    const file = page();
+    expect(file).toContain('const pendingKey = useRef<string | null>(null);');
+    expect(file).not.toMatch(/const requestKey = newRequestKey\(\)/);
+  });
+
+  it('drops the key only once a photograph has actually landed', () => {
+    const file = page();
+    const assigned = file.indexOf('pendingKey.current ??= newRequestKey();');
+    const sent = file.indexOf('requestKey: pendingKey.current,');
+    const cleared = file.indexOf('pendingKey.current = null;');
+    expect(assigned).toBeLessThan(sent);
+    expect(sent).toBeLessThan(cleared);
+    // Cleared exactly once, and on the success path -- not in a `finally`,
+    // which would hand the next attempt a new key after a failure.
+    expect(file.split('pendingKey.current = null;')).toHaveLength(2);
+    expect(file.slice(cleared, cleared + 400)).not.toContain('} finally {');
+  });
+
+  it('makes a key the server will accept', () => {
+    // The column refuses anything else, and a refusal here would be a 400 on
+    // the one tap that costs money.
+    for (let i = 0; i < 50; i += 1) {
+      expect(newRequestKey()).toMatch(MY_AI_REQUEST_KEY_RE);
+    }
+  });
+
+  it('makes a different key every time', () => {
+    const keys = new Set(Array.from({ length: 200 }, () => newRequestKey()));
+    expect(keys.size).toBe(200);
+  });
+
+  it('still makes one where `crypto.randomUUID` does not exist', () => {
+    /*
+     * Absent in an insecure context, and this runs on a phone on somebody
+     * else's wifi. A key is better than no key: without one the request is
+     * simply not deduplicated.
+     */
+    const real = globalThis.crypto;
+    try {
+      Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true });
+      expect(newRequestKey()).toMatch(MY_AI_REQUEST_KEY_RE);
+    } finally {
+      Object.defineProperty(globalThis, 'crypto', { value: real, configurable: true });
+    }
+  });
+
+  it('is optional on the wire, so an older client is not broken by it', () => {
+    const api = read('../lib/api.ts');
+    expect(api).toContain('requestKey?: string');
   });
 });

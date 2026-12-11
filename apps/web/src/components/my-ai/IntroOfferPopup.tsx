@@ -4,7 +4,7 @@ import {
   MY_AI_INTRO_OUTFITS,
   MY_AI_OUTFITS,
   formatCountdown,
-  offerTimeLeft,
+  msUntil,
   offerWindowLabel,
 } from '@over18/shared';
 import type { MyAiCompanion, ServerClock } from '@over18/shared';
@@ -63,9 +63,10 @@ import { CheckIcon, ClockIcon, ImageIcon, MoonIcon, SparkleIcon, SunIcon, WavesI
  *                          October chat outage in miniature
  *   not enough Credits  -> the store, instead of a button the server refuses
  *
- * The offer's LENGTH is configured too (`welcome_wardrobe.durationMinutes`),
- * so the sentence about it is measured off her grant rather than written down
- * -- see `offerWindowLabel`.
+ * The offer's LENGTH is configured too (`welcome_wardrobe.durationMinutes`).
+ * It travels ON her grant, so the sentence about it is read rather than
+ * inferred, and the clock beside it runs to her grant's own expiry -- see
+ * `offerWindowLabel`.
  *
  * ── ONE RENDER, HOWEVER MANY TIMES IT IS PRESSED ────────────────────────────
  *
@@ -112,10 +113,10 @@ export default function IntroOfferPopup({
    * instant, the remaining time is measured against the server's clock, and
    * nothing here remembers a start time.
    *
-   * Read through `offerTimeLeft`, which caps it at the window she was granted
-   * for. This screen states the duration AND counts it down in the same
-   * breath, so the two have to agree: "Available for 30 minutes" over a clock
-   * reading 00:30:39 is the grant lag leaking onto the glass.
+   * Measured to her grant's expiry, exactly. This screen states the duration
+   * AND counts it down in the same breath, and the two agree because both now
+   * come from the grant: the sentence from the minutes it recorded, the clock
+   * from the instant it ends. Nothing is derived from the other.
    */
   clock: ServerClock | null;
   /** Spendable Credits, or null while unknown. Only matters off-offer. */
@@ -147,9 +148,8 @@ export default function IntroOfferPopup({
   const restoreTo = useRef<Element | null>(null);
 
   const deadline = companion.offer?.expiresAt ?? null;
-  const madeAt = companion.createdAt;
   const [msLeft, setMsLeft] = useState<number | null>(() =>
-    deadline && clock ? offerTimeLeft(deadline, madeAt, clock) : null,
+    deadline && clock ? msUntil(deadline, clock) : null,
   );
 
   useEffect(() => {
@@ -159,14 +159,14 @@ export default function IntroOfferPopup({
     }
     // Re-seeded on every change of deadline or clock, so a fresh response
     // corrects any drift that built up between ticks.
-    setMsLeft(offerTimeLeft(deadline, madeAt, clock));
+    setMsLeft(msUntil(deadline, clock));
     const id = window.setInterval(() => {
-      const left = offerTimeLeft(deadline, madeAt, clock);
+      const left = msUntil(deadline, clock);
       setMsLeft(left);
       if (left <= 0) window.clearInterval(id);
     }, 1000);
     return () => window.clearInterval(id);
-  }, [deadline, madeAt, clock]);
+  }, [deadline, clock]);
 
   useEffect(() => {
     restoreTo.current = document.activeElement;
@@ -205,14 +205,12 @@ export default function IntroOfferPopup({
   const remaining = offerOpen ? companion.offer!.photosRemaining : 0;
 
   /**
-   * How long the offer RUNS, from her own grant rather than from a constant.
+   * How long the offer RUNS, read off her grant rather than inferred from it.
    * An operator can change it to six hours or three days and this sentence
-   * follows with no deploy. Null when there is nothing honest to say.
+   * follows with no deploy. Null when her grant predates the server recording
+   * it, in which case the sentence is omitted and the clock still runs.
    */
-  const runsFor =
-    companion.offer !== null
-      ? offerWindowLabel(companion.offer.expiresAt, companion.createdAt)
-      : null;
+  const runsFor = offerWindowLabel(companion.offer?.durationMinutes ?? null);
 
   const tiles = MY_AI_INTRO_OUTFITS.map((id) => MY_AI_OUTFITS.find((o) => o.id === id)).filter(
     (o): o is (typeof MY_AI_OUTFITS)[number] => o !== undefined,

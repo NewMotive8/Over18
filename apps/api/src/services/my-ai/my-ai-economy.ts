@@ -104,7 +104,8 @@ export interface MyAiEconomy {
  * photograph from one version and its offer from another.
  */
 export async function readMyAiEconomy(
-  db: Db,
+  /* Read-only, so a caller inside a transaction can price from it too. */
+  db: Pick<Db, 'select' | 'selectDistinctOn' | 'execute'>,
   commerce: Pick<CommerceEnv, 'enabled'>,
 ): Promise<MyAiEconomy> {
   if (!commerce.enabled) {
@@ -200,6 +201,15 @@ export interface OfferGrant {
   offerKey: string;
   rulesetVersion: number;
   expiresAt: Date;
+  /**
+   * The configured window, carried alongside the instant it produced.
+   *
+   * Both are stored on her: the expiry is what the countdown runs to, and this
+   * is what the offer was FOR. Keeping only the expiry meant the length had to
+   * be inferred from it later, and the inference could not tell the configured
+   * minutes apart from the seconds the provider spent saving her.
+   */
+  durationMinutes: number;
   photosRemaining: number;
   creditCost: number;
 }
@@ -218,6 +228,7 @@ export function grantFrom(economy: MyAiEconomy, madeAt: Date): OfferGrant | null
     offerKey: WELCOME_OFFER_KEY,
     rulesetVersion: economy.rulesetVersion,
     expiresAt: new Date(madeAt.getTime() + terms.durationMinutes * 60 * 1000),
+    durationMinutes: terms.durationMinutes,
     photosRemaining: terms.photoCount,
     creditCost: terms.creditCost,
   };

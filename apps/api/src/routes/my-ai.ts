@@ -18,30 +18,24 @@ import {
   toMessageWire,
 } from '../services/my-ai/my-ai-chat.js';
 import {
-  countGenerating,
-  createPhoto,
   deletePhoto,
   getPhoto,
   listPhotos,
   referencePhoto,
   runPhotoGeneration,
+  startPhotoRender,
   toPhotoWire,
 } from '../services/my-ai/my-ai-photos.js';
-import {
-  chargeCompanionCreation,
-  chargePhoto,
-  readMyAiEconomy,
-  releasePhotoCharge,
-} from '../services/my-ai/my-ai-charging.js';
+import { readMyAiEconomy } from '../services/my-ai/my-ai-charging.js';
 import { reseatFace, setProfilePhoto } from '../services/my-ai/my-ai-face.js';
 import { outfitPhotoPrompt } from '../services/my-ai/oh-mapping.js';
 import {
-  createCompanion,
   deleteCompanion,
   deletePortrait,
   getCompanion,
   listCompanions,
   runGeneration,
+  startCompanion,
   toWire,
 } from '../services/my-ai/my-ai-service.js';
 
@@ -184,14 +178,6 @@ export default async function myAiRoutes(
        * the network allows. It is not a pricing decision — that is still open
        * — it is the floor under one.
        */
-      const existing = await listCompanions(db, request.currentUser!.id);
-      if (existing.some((row) => row.status === 'generating')) {
-        return reply.code(409).send({
-          error: 'already_generating',
-          message: 'One of your companions is still being created. Give her a moment.',
-        });
-      }
-
       /*
        * CREATION IS FREE UNTIL SOMEONE PRICES IT. `readMyAiEconomy` answers
        * `{ok:false, reason:'free'}` for an absent or disabled cost.
@@ -203,21 +189,21 @@ export default async function myAiRoutes(
        * the framework refuses an amount below 1, rightly, since a zero-Credit
        * hold is a no-op with a paper trail — so the number is checked here
        * and not just `ok`.
+       *
+       * The guard, the charge and the row are one atomic step inside
+       * `startCompanion`, under the same per-account lock the photograph path
+       * takes. Read-then-insert let two tabs past the one-at-a-time brake.
        */
-      if (economy.creation.ok && economy.creation.credits > 0) {
-        const paid = await chargeCompanionCreation(
-          db,
-          opts.commerce,
-          request.currentUser!.id,
-          request.id,
-        );
-        if (!paid.ok) {
-          return reply.code(paid.status).send({ error: paid.error, message: paid.message });
-        }
+      const started = await startCompanion(db, opts.commerce, {
+        userId: request.currentUser!.id,
+        requestId: request.id,
+        draft: request.body as MyAiDraft,
+        chargeable: economy.creation.ok && economy.creation.credits > 0,
+      });
+      if (started.kind === 'refused') {
+        return reply.code(started.status).send({ error: started.error, message: started.message });
       }
-
-      const draft = request.body as MyAiDraft;
-      const row = await createCompanion(db, request.currentUser!.id, draft);
+      const row = started.companion;
 
       /*
        * DELIBERATELY NOT AWAITED. The response goes back now; the rendering
@@ -302,7 +288,10 @@ export default async function myAiRoutes(
    * the same one-at-a-time guard that creating a companion has, which is the
    * floor under a pricing decision rather than the decision itself.
    */
-  app.post<{ Params: { id: string }; Body: { prompt?: unknown; style?: unknown } }>(
+  app.post<{
+    Params: { id: string };
+    Body: { prompt?: unknown; style?: unknown; requestKey?: unknown };
+  }>(
     '/api/my-ai/:id/photos',
     { preHandler: app.requireAuth },
     async (request, reply) => {
@@ -347,13 +336,6 @@ export default async function myAiRoutes(
         });
       }
 
-      if ((await countGenerating(db, request.currentUser!.id)) > 0) {
-        return reply.code(409).send({
-          error: 'already_generating',
-          message: 'One photo is still being made. Give it a moment.',
-        });
-      }
-
       /*
        * ── AN OUTFIT BECOMES A SENTENCE HERE, AND ONLY HERE ─────────────────
        *
@@ -367,77 +349,82 @@ export default async function myAiRoutes(
        * A typed description is sent as typed. `myAiPhotoProblems` has already
        * refused both at once, so exactly one of these holds.
        */
-      const body = request.body as { prompt?: string; style: string; outfit?: string };
+      const body = request.body as {
+        prompt?: string;
+        style: string;
+        outfit?: string;
+        requestKey?: string;
+      };
       const chosen = body.outfit;
 
       /*
-       * ── PAID FOR BEFORE THE PROVIDER IS CALLED ───────────────────────────
+       * ── ONE AT A TIME, AND ONCE PER REQUEST ──────────────────────────────
        *
-       * Her free window is tried first, so somebody inside it is never charged
-       * even with Credits to spare, and never refused for having none. Outside
-       * it, Credits are RESERVED here and consumed only when the photograph
-       * actually arrives -- a render that fails costs nothing, which is the
-       * one thing a customer would notice immediately if it were wrong.
+       * The guard, the pricing and the row are one atomic step now, taken
+       * under a per-account lock inside `startPhotoRender`. It used to be
+       * three statements here with nothing holding them together: two
+       * requests arriving at the same moment both read zero renders in
+       * flight, both passed, and both went to the provider -- the second one
+       * charged the ordinary price for a photograph nobody asked for.
        *
-       * Taken after the ownership, readiness and one-at-a-time checks, so none
-       * of those can refuse a request that has already moved money.
+       * `requestKey` names the INTENTION rather than the attempt, so a
+       * resubmission or a retried POST finds the photograph the first one
+       * made instead of buying another. A DIFFERENT key renders again, which
+       * is the point: somebody who wants a second photograph must be able to
+       * have one.
        */
-      const charged = await chargePhoto(db, opts.commerce, {
+      const started = await startPhotoRender(db, opts.commerce, {
         userId: request.currentUser!.id,
         companionId: companion.id,
+        requestKey: typeof body.requestKey === 'string' ? body.requestKey : null,
         requestId: request.id,
+        prompt: chosen
+          ? outfitPhotoPrompt({
+              outfit: chosen,
+              companionId: companion.id,
+              attributes: companion.attributes,
+            })
+          : body.prompt!,
+        style: body.style,
+        outfit: chosen ?? null,
       });
-      if (!charged.ok) {
-        const { status, error, message } = charged.refusal;
-        return reply.code(status).send({ error, message });
+
+      if (started.kind === 'refused') {
+        return reply.code(started.status).send({ error: started.error, message: started.message });
       }
 
-      let photo;
-      try {
-        photo = chosen
-          ? await createPhoto(db, id, {
-              prompt: outfitPhotoPrompt({
-                outfit: chosen,
-                companionId: companion.id,
-                attributes: companion.attributes,
-              }),
-              style: body.style,
-              outfit: chosen,
-              offerClaim: charged.charge.kind === 'offer',
-            })
-          : await createPhoto(db, id, {
-              prompt: body.prompt!,
-              style: body.style,
-              offerClaim: charged.charge.kind === 'offer',
-            });
-      } catch (cause) {
-        /*
-         * The row could not even be written, so there is nothing to generate
-         * and nothing to settle later. Give back whatever was just taken
-         * rather than leaving Credits on hold against work that will never
-         * run. `settlePhotoCharge` returns a promotional photograph via the
-         * photo row, which does not exist here, so this takes the companion
-         * id and puts the count back directly.
-         */
-        await releasePhotoCharge(db, opts.commerce, charged.charge, id).catch((settleFailed) =>
-          request.log.error(
-            { cause: String(settleFailed) },
-            'my-ai: could not release a charge for a photo that was never recorded',
-          ),
+      /*
+       * ALREADY HONOURED. The render this belongs to is running or finished,
+       * so nothing is started and nothing is charged -- the answer is simply
+       * the photograph that request produced. Logged because a replay is
+       * worth seeing in the record: it means a client retried, and a rate of
+       * them means something upstream is dropping responses.
+       */
+      if (started.kind === 'replayed') {
+        request.log.info(
+          { photoId: started.photo.id, companionId: companion.id },
+          'my-ai: replayed a photo request rather than starting a second render',
         );
-        throw cause;
+        return reply.code(202).send({ photo: toPhotoWire(started.photo) });
       }
 
       // Not awaited: the response goes back now and the work continues behind
       // it. `runPhotoGeneration` never throws.
       void runPhotoGeneration(
-        { db, env: opts.myAi, storageDir, log: request.log, commerce: opts.commerce, charge: charged.charge },
-        photo.id,
+        {
+          db,
+          env: opts.myAi,
+          storageDir,
+          log: request.log,
+          commerce: opts.commerce,
+          charge: started.charge,
+        },
+        started.photo.id,
       ).catch((cause) =>
         request.log.error({ cause: String(cause) }, 'my-ai photo generation escaped its handler'),
       );
 
-      return reply.code(202).send({ photo: toPhotoWire(photo) });
+      return reply.code(202).send({ photo: toPhotoWire(started.photo) });
     },
   );
 
