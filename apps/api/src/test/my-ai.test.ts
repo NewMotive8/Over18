@@ -35,7 +35,7 @@ import {
 const VALID_DRAFT: MyAiDraft = {
   ethnicity: 'latina',
   hairColour: 'blonde',
-  hairStyle: 'wavy',
+  hairStyle: 'shoulder',
   eyeColour: 'green',
   figure: 'curvy',
   breasts: 'large',
@@ -105,7 +105,7 @@ async function giveCompanion(
       age: 24,
       voice: 'Serena',
       attributes: {
-        ethnicity: 'latina', hairColour: 'blonde', hairStyle: 'wavy', eyeColour: 'green',
+        ethnicity: 'latina', hairColour: 'blonde', hairStyle: 'shoulder', eyeColour: 'green',
         figure: 'curvy', breasts: 'large', butt: 'medium', personality: 'flirty',
         relationship: 'girlfriend', job: 'nurse', interests: ['yoga'],
       },
@@ -878,7 +878,7 @@ describe('what the model is told about her', () => {
       name: 'Maya',
       age: 24,
       attributes: {
-        ethnicity: 'latina', hairColour: 'blonde', hairStyle: 'wavy', eyeColour: 'green',
+        ethnicity: 'latina', hairColour: 'blonde', hairStyle: 'shoulder', eyeColour: 'green',
         figure: 'curvy', breasts: 'large', butt: 'medium', personality: 'flirty',
         relationship: 'girlfriend', job: 'nurse', interests: ['yoga', 'travel'],
       },
@@ -887,7 +887,7 @@ describe('what the model is told about her', () => {
     const character = companionAsCharacter(companion);
     expect(character.displayName).toBe('Maya');
     expect(character.age).toBe(24);
-    expect(character.shortBio).toContain('blonde wavy hair');
+    expect(character.shortBio).toContain('blonde shoulder length hair');
     expect(character.shortBio).toContain('green eyes');
     expect(character.shortBio).toContain('nurse');
     expect(character.personality).toBe("She's flirty.");
@@ -898,11 +898,41 @@ describe('what the model is told about her', () => {
     expect(character.conversationStyle).toBe('');
   });
 
+  /*
+   * THE COMPANIONS MADE BEFORE THE WARDROBE WAS HONEST.
+   *
+   * Four hair styles were withdrawn from the wizard once it was found the
+   * provider could not draw them. The women already made with one did not
+   * change, so her bio must still read as her owner wrote her -- the label
+   * resolver falls back to the stored word rather than dropping the clause or
+   * printing an id.
+   */
+  it('still describes a companion whose hair style was retired from the wizard', () => {
+    for (const [stored, expected] of [
+      ['wavy', 'blonde wavy hair'],
+      ['curly', 'blonde curly hair'],
+      ['ponytail', 'blonde ponytail hair'],
+      ['bun', 'blonde bun hair'],
+    ] as const) {
+      const character = companionAsCharacter({
+        id: 'c1',
+        name: 'Maya',
+        age: 24,
+        attributes: {
+          ethnicity: 'latina', hairColour: 'blonde', hairStyle: stored, eyeColour: 'green',
+          figure: 'curvy', breasts: 'large', butt: 'medium', personality: 'flirty',
+          relationship: 'girlfriend', job: 'nurse', interests: [],
+        },
+      } as never);
+      expect(character.shortBio).toContain(expected);
+    }
+  });
+
   it('states her age as verified, which for a companion it is', () => {
     // Four independent gates stop one existing under 21: the wizard, the
     // shared validator, a database CHECK and the provider itself.
     const context = companionReplyContext(
-      { id: 'c1', name: 'Maya', age: 24, attributes: { ethnicity: 'latina', hairColour: 'blonde', hairStyle: 'wavy', eyeColour: 'green', figure: 'curvy', breasts: 'large', butt: 'medium', personality: 'flirty', relationship: 'girlfriend', job: 'nurse', interests: [] } } as never,
+      { id: 'c1', name: 'Maya', age: 24, attributes: { ethnicity: 'latina', hairColour: 'blonde', hairStyle: 'shoulder', eyeColour: 'green', figure: 'curvy', breasts: 'large', butt: 'medium', personality: 'flirty', relationship: 'girlfriend', job: 'nurse', interests: [] } } as never,
       [],
       'hello',
     );
