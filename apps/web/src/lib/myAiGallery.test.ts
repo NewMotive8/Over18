@@ -1,0 +1,153 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { MY_AI_INTRO_OUTFITS, MY_AI_OUTFITS, outfitLabel, outfitSetting } from '@over18/shared';
+import { galleryOrder } from '../components/my-ai/PhotoGrid';
+import type { MyAiPhoto } from '@over18/shared';
+
+/**
+ * THE GALLERY, AND THE FOUR THINGS IT MUST NOT GET WRONG.
+ *
+ * Source-text assertions where the promise is a layout or a word somebody
+ * reads, and real behaviour where there is behaviour to check. Line endings
+ * are normalised because git checks this repository out with CRLF on Windows
+ * and LF on CI, and a multi-line match without that passes in one place and
+ * fails in the other for no reason to do with the code.
+ */
+const read = (rel: string) =>
+  readFileSync(new URL(rel, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+
+const photo = (over: Partial<MyAiPhoto> = {}): MyAiPhoto =>
+  ({
+    id: over.id ?? 'p1',
+    prompt: '',
+    style: 'glam',
+    outfit: null,
+    status: 'ready',
+    url: '/api/my-ai/c/photos/p1/image',
+    createdAt: '2026-12-11T00:00:00.000Z',
+    ...over,
+  }) as MyAiPhoto;
+
+describe('the order photographs are shown in', () => {
+  it('puts the one she arrived with last, however the API ordered them', () => {
+    /*
+     * The API hands the original back FIRST, because it is her oldest. A
+     * gallery reads newest-first, so the page re-orders -- and both the grid
+     * and the viewer page through this one list, or an index would mean one
+     * photograph in the grid and a different one in the viewer.
+     */
+    const ordered = galleryOrder([
+      photo({ id: 'original', isReference: true }),
+      photo({ id: 'newest' }),
+      photo({ id: 'older' }),
+    ]);
+    expect(ordered.map((p) => p.id)).toEqual(['newest', 'older', 'original']);
+  });
+
+  it('copes with her having no original left', () => {
+    const ordered = galleryOrder([photo({ id: 'a' }), photo({ id: 'b' })]);
+    expect(ordered.map((p) => p.id)).toEqual(['a', 'b']);
+  });
+
+  it('copes with her having nothing but the original', () => {
+    const ordered = galleryOrder([photo({ id: 'original', isReference: true })]);
+    expect(ordered.map((p) => p.id)).toEqual(['original']);
+  });
+});
+
+describe('every outfit says where she is', () => {
+  it('has a setting for all of them, so no tile reads as a bare garment', () => {
+    for (const o of MY_AI_OUTFITS) {
+      expect(outfitSetting(o.id), o.id).toBeTruthy();
+      expect(outfitLabel(o.id), o.id).toBe(o.label);
+    }
+  });
+
+  it('says nothing rather than guessing for an outfit it does not know', () => {
+    /* Older photographs may carry a key that has since been renamed. */
+    expect(outfitSetting('wingsuit')).toBeNull();
+    expect(outfitLabel('wingsuit')).toBeNull();
+  });
+
+  it('offers exactly the three agreed outfits in the invitation', () => {
+    expect([...MY_AI_INTRO_OUTFITS]).toEqual(['bikini', 'nightdress', 'summerdress']);
+    for (const id of MY_AI_INTRO_OUTFITS) {
+      expect(MY_AI_OUTFITS.some((o) => o.id === id), id).toBe(true);
+    }
+  });
+});
+
+describe('nobody finds out what a photograph costs by being refused one', () => {
+  const picker = () => read('../components/my-ai/OutfitPicker.tsx');
+
+  it('puts the price on the button before it is pressed', () => {
+    const page = picker();
+    expect(page).toContain('Create free photo');
+    expect(page).toContain('`Generate photo · ${price} ${price === 1 ? \'Credit\' : \'Credits\'}`');
+  });
+
+  it('takes the price from her offer when one is open, and the list price when not', () => {
+    expect(picker()).toContain('const price = offerOpen ? companion.offer!.creditCost : companion.photoCredits;');
+  });
+
+  it('treats an unpriced photo as unavailable, never as free', () => {
+    /*
+     * The October chat outage in miniature: nothing priced the action, and the
+     * screen that assumed zero offered a button the server would refuse.
+     */
+    const page = picker();
+    expect(page).toContain('const unpriced = price === null;');
+    expect(page).toContain('Photos are unavailable');
+  });
+
+  it('offers the store rather than a dead button when the balance is short', () => {
+    const page = picker();
+    expect(page).toContain('balance !== null && balance < price');
+    expect(page).toContain('Not enough Credits');
+    expect(page).toContain('to="/credits"');
+  });
+
+  it('stops offering the offer price the moment the countdown reaches zero', () => {
+    // The server would charge by then, so the screen must say so too.
+    expect(picker()).toContain('msLeft !== null && msLeft > 0 && companion.offer !== null');
+  });
+});
+
+describe('the invitation', () => {
+  const intro = () => read('../components/my-ai/IntroOfferPopup.tsx');
+
+  it('can be closed without spending or forfeiting anything', () => {
+    const page = intro();
+    expect(page).toContain('Maybe later');
+    // The offer lives on her record, so dismissing cannot consume it.
+    expect(page).not.toContain('redeem');
+  });
+
+  it('says how long the offer runs from her own grant, not from a constant', () => {
+    const page = intro();
+    expect(page).toContain('companion.offer.expiresAt');
+    expect(page).toContain('companion.createdAt');
+    expect(page).toContain('3_600_000');
+  });
+
+  it('explains that a gallery exists, which is the other half of its job', () => {
+    expect(intro()).toContain('All photos are saved automatically');
+  });
+});
+
+describe('the photo-ready notice', () => {
+  const toast = () => read('../components/my-ai/PhotoReadyToast.tsx');
+
+  it('is in-app only -- nothing asks for a push permission', () => {
+    const page = toast();
+    expect(page).not.toContain('Notification');
+    expect(page).not.toContain('requestPermission');
+    expect(page).not.toContain('serviceWorker');
+  });
+
+  it('can be dismissed by hand as well as by itself', () => {
+    const page = toast();
+    expect(page).toContain('setTimeout(onDismiss');
+    expect(page).toContain("aria-label=\"Dismiss\"");
+  });
+});

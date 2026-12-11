@@ -1,15 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { MY_AI_OUTFITS, type MyAiCompanion, type MyAiPhoto } from '@over18/shared';
+import {
+  msUntil,
+  serverClockFrom,
+  type MyAiCompanion,
+  type MyAiPhoto,
+  type ServerClock,
+} from '@over18/shared';
 import { ApiRequestError, myAiApi } from '../lib/api';
-import { absoluteMediaUrl } from '../lib/media';
+import { useCustomerEconomy } from '../lib/customerEconomy.adapter';
 import CreatingPortrait from '../components/my-ai/CreatingPortrait';
-import DressHerPrompt, {
+import {
   rememberDressPromptDismissed,
   wasDressPromptDismissed,
 } from '../components/my-ai/DressHerPrompt';
+import IntroOfferPopup from '../components/my-ai/IntroOfferPopup';
+import OutfitPicker from '../components/my-ai/OutfitPicker';
+import PhotoGrid, { galleryOrder } from '../components/my-ai/PhotoGrid';
+import PhotoReadyToast from '../components/my-ai/PhotoReadyToast';
+import PhotoViewer from '../components/my-ai/PhotoViewer';
 import PhotoComposer from '../components/my-ai/PhotoComposer';
-import { ChevronLeftIcon, MessageIcon, TrashIcon } from '../components/icons';
+import { ChevronLeftIcon, MessageIcon } from '../components/icons';
 
 /**
  * One companion, full screen, with everything that exists of her.
@@ -31,15 +42,6 @@ import { ChevronLeftIcon, MessageIcon, TrashIcon } from '../components/icons';
 
 const POLL_INTERVAL_MS = 3_000;
 const POLL_MAX_ATTEMPTS = 100;
-
-/**
- * The label of a tapped outfit, or empty for one described in words.
- *
- * Looked up rather than stored, so re-naming an outfit renames it everywhere
- * at once — including under photographs taken before the change.
- */
-const outfitLabel = (photo: MyAiPhoto): string =>
-  MY_AI_OUTFITS.find((o) => o.id === photo.outfit)?.label ?? '';
 
 export default function MyAiCompanionPage() {
   const { id = '' } = useParams();
@@ -81,6 +83,26 @@ export default function MyAiCompanionPage() {
   const [pickedOutfit, setPickedOutfit] = useState<string | null>(null);
   const [deletingPhoto, setDeletingPhoto] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  /** Which photograph the full-screen viewer is on, or null when it is shut. */
+  const [viewing, setViewing] = useState<number | null>(null);
+  /** The photograph that just landed, for the toast. */
+  const [arrived, setArrived] = useState<MyAiPhoto | null>(null);
+  /** Her own description, rather than an outfit: kept as a second path. */
+  const [describing, setDescribing] = useState(false);
+  const [settingProfile, setSettingProfile] = useState(false);
+  /*
+   * THE SERVER'S CLOCK, not this device's. Her offer expires against the
+   * database, so a phone an hour fast must not show the offer gone an hour
+   * early -- nor keep offering it an hour late.
+   */
+  const [clock, setClock] = useState<ServerClock | null>(null);
+  /** Re-rendered once a second, only while there is a countdown to move. */
+  const [, setTick] = useState(0);
+  const [economy] = useCustomerEconomy();
+  const balance =
+    economy.status === 'ready' && economy.overview.commercial.wallet.available
+      ? economy.overview.commercial.wallet.value.spendable
+      : null;
 
   /** Set on unmount so a poll in flight cannot update a dead component. */
   const live = useRef(true);
@@ -91,11 +113,39 @@ export default function MyAiCompanionPage() {
     };
   }, []);
 
+  /*
+   * One timer for the whole page, and only while her offer is actually
+   * counting. A second-by-second re-render of a screen with nothing to count
+   * is a battery cost nobody asked for.
+   */
+  const offerEndsAt = companion?.offer?.expiresAt ?? null;
+  useEffect(() => {
+    if (!offerEndsAt || !clock) return;
+    if (msUntil(offerEndsAt, clock) <= 0) return;
+    const t = window.setInterval(() => setTick((n) => n + 1), 1_000);
+    return () => window.clearInterval(t);
+  }, [offerEndsAt, clock]);
+
   const load = useCallback(async () => {
     const [her, gallery] = await Promise.all([myAiApi.get(id), myAiApi.photos(id)]);
     if (!live.current) return;
     setCompanion(her.companion);
-    setPhotos(gallery.photos);
+    if (her.serverTime) setClock(serverClockFrom(her.serverTime));
+    /*
+     * A PHOTOGRAPH THAT HAS JUST LANDED, announced once. Compared against what
+     * was on screen a moment ago rather than against a timestamp: the poll is
+     * the only thing that can turn 'generating' into 'ready', so this is the
+     * one place it can be noticed without guessing.
+     */
+    setPhotos((before) => {
+      if (before) {
+        const was = new Map(before.map((p) => [p.id, p.status]));
+        const landed = gallery.photos.find((p) => p.status === 'ready' && was.get(p.id) === 'generating');
+        if (landed) setArrived(landed);
+      }
+      return gallery.photos;
+    });
+    return;
   }, [id]);
 
   useEffect(() => {
@@ -174,6 +224,26 @@ export default function MyAiCompanionPage() {
     }
   };
 
+  const chooseProfile = async (photo: MyAiPhoto) => {
+    setSettingProfile(true);
+    setNotice(null);
+    setNoticeNeedsCredits(false);
+    try {
+      /* The reference photograph IS the original, which is `null` here. */
+      const { companion: updated } = await myAiApi.setProfilePhoto(
+        id,
+        photo.isReference === true ? null : photo.id,
+      );
+      setCompanion(updated);
+    } catch (err) {
+      setNotice(
+        err instanceof ApiRequestError ? err.message : 'We could not set that as her profile photo.',
+      );
+    } finally {
+      setSettingProfile(false);
+    }
+  };
+
   const removePhoto = async (photo: MyAiPhoto) => {
     setDeletingPhoto(photo.id);
     setNotice(null);
@@ -234,6 +304,18 @@ export default function MyAiCompanionPage() {
   const portraitPending = companion.portraitStatus === 'pending';
   const busy = portraitPending || photos.some((p) => p.status === 'generating');
 
+  /*
+   * How long is left on her offer, by the SERVER's clock.
+   *
+   * `null` means there is nothing to count -- she has no offer, or the clock
+   * has not arrived yet. Not zero: zero would read as "just expired" and
+   * remove a CTA that may still be good.
+   */
+  const msLeft = companion.offer && clock ? msUntil(companion.offer.expiresAt, clock) : null;
+
+  /* One order, shared by the grid and the viewer, so an index means one thing. */
+  const ordered = galleryOrder(photos);
+
   return (
     <section className="flex flex-col gap-4 pb-8">
       <div className="flex items-center gap-2">
@@ -283,16 +365,21 @@ export default function MyAiCompanionPage() {
         * found and "New photo" below is the way back to it.
         */}
       {dressPrompt && !composing && photos.filter((p) => !p.isReference).length === 0 && (
-        <DressHerPrompt
-          name={companion.name}
-          canAddPhotos={companion.canAddPhotos}
+        <IntroOfferPopup
+          companion={companion}
+          msLeft={msLeft}
+          busy={starting}
           onPick={(outfit) => {
-            // Straight into the composer with it chosen, rather than firing a
-            // paid render from one tap with no confirmation.
+            /*
+             * Into the picker with it chosen, NOT straight into a render. The
+             * offer is spent once; spending it on one tap with no confirmation
+             * is how somebody ends up with a photograph they did not choose.
+             */
             setPickedOutfit(outfit);
             setComposing(true);
           }}
           onDismiss={() => {
+            /* Closing costs nothing: the offer lives on her record. */
             setDressPrompt(false);
             rememberDressPromptDismissed(id);
           }}
@@ -300,16 +387,46 @@ export default function MyAiCompanionPage() {
       )}
 
       {composing ? (
-        <PhotoComposer
-          name={companion.name}
-          busy={starting}
-          initialOutfit={pickedOutfit}
-          onCancel={() => {
-            setComposing(false);
-            setPickedOutfit(null);
-          }}
-          onCreate={createPhoto}
-        />
+        describing ? (
+          <PhotoComposer
+            name={companion.name}
+            busy={starting}
+            initialOutfit={pickedOutfit}
+            onCancel={() => {
+              setDescribing(false);
+              setComposing(false);
+              setPickedOutfit(null);
+            }}
+            onCreate={createPhoto}
+          />
+        ) : (
+          <div className="flex flex-col gap-2">
+            <OutfitPicker
+              companion={companion}
+              balance={balance}
+              msLeft={msLeft}
+              busy={starting}
+              initialOutfit={pickedOutfit}
+              onCancel={() => {
+                setComposing(false);
+                setPickedOutfit(null);
+              }}
+              onCreate={(outfit) => createPhoto({ style: 'glam', outfit })}
+            />
+            {/*
+              * THE BOX STAYS. The wardrobe is the fast path, not a replacement
+              * for asking in your own words -- taking that away would be a
+              * smaller feature wearing this one's name.
+              */}
+            <button
+              type="button"
+              onClick={() => setDescribing(true)}
+              className="text-center text-xs text-zinc-500 underline underline-offset-2 hover:text-zinc-300"
+            >
+              or describe your own
+            </button>
+          </div>
+        )
       ) : (
         <button
           type="button"
@@ -325,23 +442,74 @@ export default function MyAiCompanionPage() {
         </button>
       )}
 
-      {photos.length === 0 && (
-        <p className="rounded-xl border border-zinc-800 bg-zinc-900/40 px-4 py-8 text-center text-sm text-zinc-500">
-          She has no photos. Make her one.
-        </p>
+      {portraitPending && (
+        <div className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900/40 p-3">
+          <div className="relative h-20 w-15 shrink-0 overflow-hidden rounded-lg">
+            <CreatingPortrait />
+          </div>
+          <div>
+            <p className="text-sm font-semibold text-zinc-200">{companion.name} is being drawn</p>
+            <p className="text-xs text-zinc-500">
+              Her first photo lands in about a minute. You can start chatting now.
+            </p>
+          </div>
+        </div>
       )}
 
-      <div className="flex flex-col gap-4">
-        {photos.map((photo) => (
-          <GalleryPhoto
-            key={photo.id}
-            photo={photo}
+      {ordered.length === 0 && !portraitPending ? (
+        <p className="rounded-xl border border-zinc-800 bg-zinc-900/40 px-4 py-8 text-center text-sm text-zinc-500">
+          No photos yet. Create your first one above.
+        </p>
+      ) : (
+        <div className="flex flex-col gap-2">
+          <h2 className="text-sm font-semibold text-zinc-300">
+            Gallery{' '}
+            <span className="font-normal text-zinc-500">
+              · {ordered.length} {ordered.length === 1 ? 'photo' : 'photos'}
+            </span>
+          </h2>
+          <PhotoGrid
+            photos={ordered}
             name={companion.name}
-            deleting={deletingPhoto === photo.id}
-            onDelete={removePhoto}
+            profilePhotoId={companion.profilePhotoId ?? null}
+            onOpen={setViewing}
           />
-        ))}
-      </div>
+        </div>
+      )}
+
+      {viewing !== null && ordered[viewing] && (
+        <PhotoViewer
+          photos={ordered}
+          startIndex={viewing}
+          name={companion.name}
+          profilePhotoId={companion.profilePhotoId ?? null}
+          busy={settingProfile || deletingPhoto !== null}
+          onClose={() => setViewing(null)}
+          onSetProfile={chooseProfile}
+          onDelete={async (photo) => {
+            /*
+             * Shut the viewer BEFORE the delete lands. Leaving it open on a
+             * photograph that no longer exists is how an index ends up
+             * pointing at somebody else's picture.
+             */
+            setViewing(null);
+            await removePhoto(photo);
+          }}
+        />
+      )}
+
+      {arrived && (
+        <PhotoReadyToast
+          photo={arrived}
+          name={companion.name}
+          onView={() => {
+            const at = ordered.findIndex((p) => p.id === arrived.id);
+            if (at >= 0) setViewing(at);
+            setArrived(null);
+          }}
+          onDismiss={() => setArrived(null)}
+        />
+      )}
 
       <div className="mt-4 border-t border-zinc-800 pt-4">
         {confirmingDelete ? (
@@ -378,108 +546,5 @@ export default function MyAiCompanionPage() {
         )}
       </div>
     </section>
-  );
-}
-
-/**
- * One photograph, full width, with the request that produced it.
- *
- * The prompt is shown because a gallery of a dozen pictures with no record of
- * what was asked for is a gallery nobody can navigate — and because it is the
- * fastest way to ask for another one like it.
- */
-function GalleryPhoto({
-  photo,
-  name,
-  deleting,
-  onDelete,
-}: {
-  photo: MyAiPhoto;
-  name: string;
-  deleting: boolean;
-  onDelete: (photo: MyAiPhoto) => void;
-}) {
-  const [confirming, setConfirming] = useState(false);
-
-  return (
-    <figure className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/40">
-      {/*
-       * The PICTURE sets the height. A fixed `aspect-[3/4]` frame with
-       * `object-cover` is what cut the heads off: the provider returns 9:16,
-       * and a taller image poured into a shorter box loses its top and
-       * bottom. Nothing here is cropped, whatever ratio comes back.
-       */}
-      <div className="relative w-full bg-zinc-900">
-        {photo.url ? (
-          <img
-            src={absoluteMediaUrl(photo.url)}
-            alt={photo.prompt || name}
-            loading="lazy"
-            decoding="async"
-            className="block w-full"
-          />
-        ) : photo.status === 'failed' ? (
-          <div className="flex aspect-[3/4] w-full items-center justify-center px-6 text-center text-sm text-zinc-500">
-            That photo could not be made.
-          </div>
-        ) : (
-          /* No picture yet, so no height of its own to take. */
-          <div className="relative aspect-[3/4] w-full">
-            <CreatingPortrait />
-          </div>
-        )}
-
-        {!confirming && (
-          <button
-            type="button"
-            onClick={() => setConfirming(true)}
-            aria-label={`Delete this photo of ${name}`}
-            className="absolute right-2 top-2 z-10 rounded-full bg-black/60 p-2 text-zinc-300 backdrop-blur transition-colors hover:bg-black/80 hover:text-white"
-          >
-            <TrashIcon className="h-4 w-4" />
-          </button>
-        )}
-
-        {confirming && (
-          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-black/85 px-6 text-center">
-            <p className="text-sm font-semibold text-zinc-100">Delete this photo?</p>
-            <p className="text-xs text-zinc-400">
-              {photo.isReference
-                ? `Her original picture. ${name} stays, and you can still make new photos of her.`
-                : 'This cannot be undone.'}
-            </p>
-            <div className="flex w-full max-w-[12rem] flex-col gap-2">
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={() => onDelete(photo)}
-                className="rounded-lg bg-rose-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-rose-500 disabled:bg-zinc-700"
-              >
-                {deleting ? 'Deleting…' : 'Delete'}
-              </button>
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={() => setConfirming(false)}
-                className="rounded-lg border border-zinc-700 px-3 py-2 text-xs font-semibold text-zinc-200"
-              >
-                Keep it
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/*
-        * A TAPPED OUTFIT IS CAPTIONED BY ITS LABEL, not by the sentence the
-        * server composed from it — "wearing lingerie, in a softly lit
-        * bedroom, full body, her face clearly visible" is a prompt, not a
-        * caption. A typed description is already the user's own words, so it
-        * stands as written.
-        */}
-      <figcaption className="px-4 py-3 text-xs leading-relaxed text-zinc-500">
-        {photo.isReference ? 'Her original picture' : outfitLabel(photo) || photo.prompt}
-      </figcaption>
-    </figure>
   );
 }

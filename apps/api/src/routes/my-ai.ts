@@ -33,6 +33,7 @@ import {
   readMyAiEconomy,
   releasePhotoCharge,
 } from '../services/my-ai/my-ai-charging.js';
+import { reseatFace, setProfilePhoto } from '../services/my-ai/my-ai-face.js';
 import { outfitPhotoPrompt } from '../services/my-ai/oh-mapping.js';
 import {
   createCompanion,
@@ -246,7 +247,18 @@ export default async function myAiRoutes(
       if (!row) {
         return reply.code(404).send({ error: 'not_found', message: 'Companion not found.' });
       }
-      return { companion: toWire(row) };
+      /*
+       * HER PRICE AND THE SERVER'S CLOCK, the same two the list hands back.
+       * Her page runs the same countdown as her card, and a countdown that
+       * reads one clock here and another there is one somebody can catch
+       * disagreeing with itself by opening two tabs.
+       */
+      const now = new Date();
+      const economy = await readMyAiEconomy(db, opts.commerce);
+      return {
+        companion: toWire(row, now, economy.photo.ok ? economy.photo.credits : null),
+        serverTime: now.toISOString(),
+      };
     },
   );
 
@@ -475,12 +487,71 @@ export default async function myAiRoutes(
 
       if (photoId === MY_AI_REFERENCE_PHOTO_ID) {
         const removed = await deletePortrait(db, request.currentUser!.id, id, storageDir);
+        /*
+         * She may have been showing the original. Move her onto a wardrobe
+         * photograph rather than leave her card blank beside a full gallery.
+         */
+        if (removed) await reseatFace(db, id);
         return removed ? reply.code(204).send() : notFound();
       }
 
       if (!UUID_RE.test(photoId)) return notFound();
       const removed = await deletePhoto(db, request.currentUser!.id, id, photoId, storageDir);
+      /*
+       * The foreign key has already dropped her back to the original if that
+       * photograph was her face. This covers the case it cannot: the original
+       * is gone too.
+       */
+      if (removed) await reseatFace(db, id);
       return removed ? reply.code(204).send() : notFound();
+    },
+  );
+
+  /**
+   * Choose which photograph is her face.
+   *
+   * `{ photoId: null }` goes back to the one she arrived with. A PUT rather
+   * than a POST because it SETS a value rather than adding anything: sending
+   * the same body twice leaves her exactly as she was.
+   */
+  app.put<{ Params: { id: string }; Body: { photoId: string | null } }>(
+    '/api/my-ai/:id/profile-photo',
+    {
+      preHandler: app.requireAuth,
+      schema: {
+        body: {
+          type: 'object',
+          required: ['photoId'],
+          additionalProperties: false,
+          properties: { photoId: { type: ['string', 'null'] } },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params;
+      const notFound = () =>
+        reply.code(404).send({ error: 'not_found', message: 'Photo not found.' });
+
+      if (!UUID_RE.test(id)) return notFound();
+      const photoId = request.body.photoId;
+      if (photoId !== null && !UUID_RE.test(photoId)) return notFound();
+
+      const outcome = await setProfilePhoto(db, request.currentUser!.id, id, photoId);
+      if (outcome === 'not_found') return notFound();
+      if (outcome === 'not_ready') {
+        return reply.code(409).send({
+          error: 'photo_not_ready',
+          message: 'That photo is still being created.',
+        });
+      }
+
+      /* Her card reads from the companion, so hand back the whole companion. */
+      const row = await getCompanion(db, request.currentUser!.id, id);
+      if (!row) return notFound();
+      const economy = await readMyAiEconomy(db, opts.commerce);
+      return reply.send({
+        companion: toWire(row, new Date(), economy.photo.ok ? economy.photo.credits : null),
+      });
     },
   );
 

@@ -255,17 +255,34 @@ describe('deleting, which is permanent', () => {
     expect(page).toContain('Keep her');
   });
 
-  it('asks before deleting one photo, over that photo', () => {
-    const page = her();
+  /*
+   * THE PER-PHOTO DELETE MOVED INTO THE VIEWER when the gallery became a
+   * grid. A destructive control on a thumbnail three-across is a control
+   * somebody hits with their thumb while scrolling; it now sits on the
+   * full-screen photograph, where it is unambiguous which one goes.
+   *
+   * The PROMISE is unchanged, which is why this test followed it rather than
+   * being deleted with the old layout: nothing is deleted without asking.
+   */
+  const viewer = () =>
+    readFileSync(new URL('../components/my-ai/PhotoViewer.tsx', import.meta.url), 'utf8');
+
+  it('asks before deleting one photo, on that photograph', () => {
+    const page = viewer();
     expect(page).toContain('aria-label={`Delete this photo of ${name}`}');
     expect(page).toContain('onClick={() => setConfirming(true)}');
     expect(page).toContain('Delete this photo?');
   });
 
+  it('cannot carry a primed Delete onto the next photograph', () => {
+    // Paging with the question up would arm it over somebody else's picture.
+    expect(viewer()).toContain('setConfirming(false);');
+  });
+
   it('says plainly that deleting her original picture does not delete her', () => {
     // She survives it: the provider keeps its own reference, so new photos
     // still work. Somebody about to press a permanent button deserves that.
-    expect(her()).toContain('stays, and you can still make new photos of her');
+    expect(viewer()).toContain('stays, and you can still make new photos of her');
   });
 
   it('has client calls for both', () => {
@@ -413,19 +430,46 @@ describe('nothing crops her face', () => {
     }
   });
 
-  it('lets the picture set the height', () => {
-    for (const rel of surfaces) {
-      const page = readFileSync(new URL(rel, import.meta.url), 'utf8');
-      expect(page, rel).toContain('className="block w-full"');
-    }
+  it('lets the picture set the height in the feed', () => {
+    // The feed is still full-bleed: a picture there sets its own height.
+    const page = readFileSync(new URL('../pages/MyAiPage.tsx', import.meta.url), 'utf8');
+    expect(page).toContain('className="block w-full"');
   });
 
   it('keeps a shape only where there is no picture yet', () => {
     // The creating placeholder has no intrinsic size, so it still needs one.
-    for (const rel of surfaces) {
-      const page = readFileSync(new URL(rel, import.meta.url), 'utf8');
-      expect(page, rel).toContain('relative aspect-[3/4] w-full');
-    }
+    const page = readFileSync(new URL('../pages/MyAiPage.tsx', import.meta.url), 'utf8');
+    expect(page).toContain('relative aspect-[3/4] w-full');
+  });
+
+  /*
+   * ── THE GRID IS THE ONE PLACE ANYTHING IS TRIMMED ─────────────────────────
+   *
+   * A gallery of uniform tiles is what was asked for, and uniform tiles of a
+   * 9:16 render cannot all show the whole picture. So the trim is allowed in
+   * the tile and ANCHORED TO THE TOP -- what goes is her feet, never her
+   * face, which is what the original report was about.
+   *
+   * And the whole photograph is never more than one tap away: the viewer
+   * contains it rather than covering it.
+   */
+  it('anchors the only crop to the top, so a face is never what goes', () => {
+    const grid = readFileSync(
+      new URL('../components/my-ai/PhotoGrid.tsx', import.meta.url),
+      'utf8',
+    );
+    expect(grid).toMatch(/className="[^"]*object-cover object-top/);
+    // Never a bare `object-cover`: that is the centred crop that cut heads.
+    expect(grid).not.toMatch(/className="[^"]*object-cover(?! object-top)/);
+  });
+
+  it('shows the photograph whole in the viewer, at whatever ratio came back', () => {
+    const page = readFileSync(
+      new URL('../components/my-ai/PhotoViewer.tsx', import.meta.url),
+      'utf8',
+    );
+    expect(page).toContain('object-contain');
+    expect(page).not.toMatch(/className="[^"]*object-cover/);
   });
 });
 

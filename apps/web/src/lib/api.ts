@@ -161,8 +161,8 @@ export const myAiApi = {
     });
   },
   /** Poll one while she is generating. */
-  get(id: string): Promise<{ companion: MyAiCompanion }> {
-    return request<{ companion: MyAiCompanion }>(`/api/my-ai/${encodeURIComponent(id)}`);
+  get(id: string): Promise<{ companion: MyAiCompanion; serverTime?: string }> {
+    return request<{ companion: MyAiCompanion; serverTime?: string }>(`/api/my-ai/${encodeURIComponent(id)}`);
   },
 
   /** Permanent: her row and her picture both go. 204, or 404 if she is not yours. */
@@ -190,6 +190,18 @@ export const myAiApi = {
       method: 'POST',
       body: JSON.stringify(body),
     });
+  },
+
+  /**
+   * Choose which photograph is her face. `null` goes back to the one she
+   * arrived with. Answers with the whole companion, so the caller replaces
+   * her rather than guessing what changed.
+   */
+  setProfilePhoto(id: string, photoId: string | null): Promise<{ companion: MyAiCompanion }> {
+    return request<{ companion: MyAiCompanion }>(
+      `/api/my-ai/${encodeURIComponent(id)}/profile-photo`,
+      { method: 'PUT', body: JSON.stringify({ photoId }) },
+    );
   },
 
   /** Her conversation, oldest first. She is the thread: no conversation id. */

@@ -351,6 +351,12 @@ export interface MyAiCompanion {
   portraitStatus: MyAiPortraitStatus;
   imageUrl: string | null;
   /**
+   * The wardrobe photograph her owner chose as her face, or null for the
+   * picture she arrived with. The gallery badges this one "Profile".
+   */
+  profilePhotoId: string | null;
+
+  /**
    * WHETHER SHE CAN BE PHOTOGRAPHED YET.
    *
    * Her picture arrives before she can be given another one. The provider
@@ -574,16 +580,39 @@ export const MY_AI_PHOTO_IDEAS = [
  * are typed into the box, where the user has said them in their own words
  * rather than tapped a suggestion the app put in front of them.
  */
+/*
+ * EACH OUTFIT CARRIES A SETTING LABEL, and it is DISPLAY ONLY.
+ *
+ * The picker says "Bikini · Beach" so somebody choosing a garment knows where
+ * she will be standing before they spend anything. It is a human summary of
+ * the scenes the server actually renders (`OUTFIT_LOOKS` in
+ * `apps/api/src/services/my-ai/oh-mapping.ts`) -- NOT the prompt. The server
+ * stays the single source of truth for what is drawn; nothing here crosses
+ * the wire, so re-wording a label can never change a photograph.
+ *
+ * Approved by the product owner on 2026-12-11.
+ */
 export const MY_AI_OUTFITS = [
-  { id: 'bikini', label: 'Bikini' },
-  { id: 'lingerie', label: 'Lingerie' },
-  { id: 'nightdress', label: 'Night dress' },
-  { id: 'summerdress', label: 'Summer dress' },
-  { id: 'blackdress', label: 'Little black dress' },
-  { id: 'gym', label: 'Gym kit' },
-  { id: 'office', label: 'Office wear' },
-  { id: 'jeans', label: 'Jeans and a top' },
-] as const satisfies readonly MyAiOption[];
+  { id: 'bikini', label: 'Bikini', setting: 'Beach' },
+  { id: 'lingerie', label: 'Lingerie', setting: 'Bedroom' },
+  { id: 'nightdress', label: 'Night dress', setting: 'At home' },
+  { id: 'summerdress', label: 'Summer dress', setting: 'Outdoors' },
+  { id: 'blackdress', label: 'Little black dress', setting: 'Evening out' },
+  { id: 'gym', label: 'Gym kit', setting: 'Gym & studio' },
+  { id: 'office', label: 'Office wear', setting: 'At the office' },
+  { id: 'jeans', label: 'Jeans and a top', setting: 'In the city' },
+] as const satisfies readonly (MyAiOption & { setting: string })[];
+
+/** The three the intro popup offers, in the order the design shows them. */
+export const MY_AI_INTRO_OUTFITS = ['bikini', 'nightdress', 'summerdress'] as const;
+
+/** Her setting label, for a caption or a picker tile. */
+export const outfitSetting = (id: string): string | null =>
+  MY_AI_OUTFITS.find((o) => o.id === id)?.setting ?? null;
+
+/** Her garment label. */
+export const outfitLabel = (id: string): string | null =>
+  MY_AI_OUTFITS.find((o) => o.id === id)?.label ?? null;
 
 export type MyAiOutfit = (typeof MY_AI_OUTFITS)[number]['id'];
 

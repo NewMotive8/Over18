@@ -77,7 +77,20 @@ export function toWire(
      * which serves anyone who asks — correct for published content, wrong for
      * something one person made for themselves.
      */
-    imageUrl: row.imagePath ? `/api/my-ai/${row.id}/image` : null,
+    /*
+     * WHICH picture, in one place:
+     *   - a wardrobe photograph her owner chose, if there is one;
+     *   - otherwise the one she arrived with;
+     *   - otherwise nothing, which is a real state every caller already
+     *     renders: it is what she looks like before her first render lands.
+     */
+    imageUrl: row.profilePhotoId
+      ? `/api/my-ai/${row.id}/photos/${row.profilePhotoId}/image`
+      : row.imagePath
+        ? `/api/my-ai/${row.id}/image`
+        : null,
+    /** Which photograph that is, so the gallery can badge it. Null = the original. */
+    profilePhotoId: row.profilePhotoId ?? null,
     /*
      * HER PICTURE ARRIVES BEFORE SHE CAN BE GIVEN ANOTHER ONE.
      *

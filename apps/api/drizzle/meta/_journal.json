@@ -470,6 +470,13 @@
       "when": 1796947643601,
       "tag": "0066_my_ai_welcome_offer",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1796947644601,
+      "tag": "0067_my_ai_profile_photo",
+      "breakpoints": true
     }
   ]
 }

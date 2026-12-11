@@ -55,9 +55,10 @@ Every repo path below was read from the working tree on 2026-12-11, not from mem
 | New-photo composer | `apps/web/src/components/my-ai/PhotoComposer.tsx` (outfit **or** free-text prompt, style, `initialOutfit`) |
 | Full-screen viewer | `apps/web/src/components/MediaViewer.tsx` (← → Esc, backdrop close; `fit="contain"` option) |
 | Outfit catalogue | `MY_AI_OUTFITS` in `packages/shared/src/myAi.ts`: bikini, lingerie, nightdress, summerdress, blackdress, gym, office, jeans. The server composes each outfit's setting (`outfitPhotoPrompt`). |
-| Free-photo offer (server) | `MyAiCompanion.freePhotoExpiresAt` (null once claimed or expired). `GET /api/my-ai` returns `serverTime`. Window length = admin allowance `my_ai_free_photo_hours` (`my-ai-economy.ts`). |
-| Countdown helpers (shared) | `serverClockFrom`, `msUntil`, `formatCountdown`, `freePhotoOnOffer` in `packages/shared/src/myAi.ts` |
-| Charging | `chargePhoto` in `my-ai-charging.ts`: tries the free window first, then reserves Credits. Refusals: `402 insufficient_credits` (body includes `credits` = price), `503 photo_not_priced`. |
+| Welcome offer (server) | `MyAiCompanion.offer: { expiresAt, photosRemaining, creditCost } | null` — null when she never had one, or it is spent or expired. `MyAiCompanion.photoCredits` is the ordinary price. `GET /api/my-ai` returns `serverTime`. **Terms are a snapshot taken when she is finished**, not live config: an Admin edit never changes an offer already granted. |
+| Offer configuration (Admin) | Economy → **Offers & promotions**, the fourth part of the ruleset draft. Enabled, availability, photos per character, price per photo, eligibility. *(Replaces the interim `my_ai_free_photo_hours` allowance, which no longer exists.)* |
+| Countdown helpers (shared) | `serverClockFrom`, `msUntil`, `formatCountdown`, `offerOpen` in `packages/shared/src/myAi.ts` |
+| Charging | `chargePhoto` in `my-ai-charging.ts`: claims her offer photo first (which may itself carry a promotional price), then falls back to the ordinary price. Refusals: `402 insufficient_credits` (body includes `credits` = price), `503 photo_not_priced`. |
 | One photo at a time | `POST` photo returns `409 already_generating` while one is in progress |
 
 > ⚠️ **Two functions are both called `formatCountdown`.** The Credits store has its own
@@ -69,7 +70,8 @@ Every repo path below was read from the working tree on 2026-12-11, not from mem
 
 - The free photo is redeemed **when generation is accepted**. A render accepted inside
   the window stays free even if it finishes after the window closes.
-- **A failed render gives the free photo back** (`freeClaim`). A failed paid render
+- **A failed render gives the offer photo back** (`offerClaim`), and never extends its
+  original expiry. A failed paid render
   releases the Credit reservation. Either way, the failure UI can say "you weren't charged".
 - Deleting a finished photo does **not** give back the free photo or the Credits.
 - One generation at a time per character.
@@ -80,10 +82,10 @@ Every repo path below was read from the working tree on 2026-12-11, not from mem
 
 | # | Gap | Notes |
 |---|---|---|
-| G1 | **Countdown UI** everywhere the offer shows (card overlay, intro popup, empty gallery, picker footer) | One shared hook, e.g. `useFreePhotoCountdown(companion, clock)`, ticking every second with `msUntil` + `formatCountdown`. Read `serverTime` → `serverClockFrom` when the list is fetched. At 0, hide the offer UI with no reload (`freePhotoOnOffer`). |
+| G1 | **Countdown UI** everywhere the offer shows (card overlay, intro popup, empty gallery, picker footer) | Built: `OfferCountdown.tsx` ticks every second with `msUntil` + `formatCountdown`. Read `serverTime` → `serverClockFrom` when the list is fetched. At 0, hide the offer UI with no reload (`offerOpen`, which checks both the clock AND `photosRemaining`). An offer may be priced, not only free — label from `offer.creditCost`. |
 | G2 | **Offer-state character card** on `/my-ai` | §3.2 |
 | G3 | **Intro popup** replaces `DressHerPrompt`'s current inline panel | Bottom sheet on mobile, centred modal on desktop. Keep its dismissal-per-companion and `canAddPhotos` behaviour. §3.1 |
-| G4 | **Price shown before confirming** in the picker | The client does not know the photo price before it taps. **Add a read-only price to an existing response**, e.g. `photoCredits: number | null` on `GET /api/my-ai` or the companion GET, read from `readMyAiEconomy`. Also show the user's balance (check how `CreditsPill.tsx` gets it). |
+| G4 | **Price shown before confirming** in the picker | Server half DONE: `photoCredits: number | null` is on every companion in `GET /api/my-ai`, read from `readMyAiEconomy`. Still to do: show it in the picker, with the user's balance (check how `CreditsPill.tsx` gets it). |
 | G5 | **Set as profile photo** | No endpoint exists yet. Add `PUT /api/my-ai/:id/profile-photo { photoId }` (owner-only; photo must be `ready`). `imageUrl` then returns that photo. Mark it "Profile" in the gallery and viewer. |
 | G6 | **Download** | Use the existing owner-scoped image route as an `<a download>` link. No new endpoint. |
 | G7 | **Pending photo tile + "ready" toast** | Poll as the page already does. Show a toast when a pending photo becomes `ready` while the user is elsewhere in My AI (including chat). |
@@ -108,8 +110,8 @@ Frame names refer to `wireframes/<name>.html` and `screenshots/<name>.png`.
   - Body: "Give her a new look and start building your personal photo collection."
   - Highlight: **"Your first new photo is FREE"**
   - Under it: "Available for {H} hours" plus a live chip, `HH:MM:SS left`. {H} is the
-    configured window, worked out as `round((freePhotoExpiresAt − createdAt) / 1h)`.
-    Don't hard-code 24.
+    granted window, worked out as `round((offer.expiresAt − createdAt) / 1h)`.
+    Don't hard-code 24: it is Admin-configurable and snapshotted per character.
   - Three outfit tiles: **Bikini · Beach**, **Night dress · At home**, **Summer dress ·
     Outdoors**. The first is selected by default. (Today `DressHerPrompt` offers four,
     including lingerie. The brief says three. See §5.)
@@ -118,8 +120,10 @@ Frame names refer to `wireframes/<name>.html` and `screenshots/<name>.png`.
   - Primary button **"Create free photo"** starts generation with the selected outfit.
     Secondary: **"Maybe later"**.
 - Closing the popup must **not** use up the free photo.
-- If the offer is already gone (`freePhotoExpiresAt === null`), hide the highlight and
-  the countdown, and change the button to "Generate photo · {X} Credits".
+- If the offer is already gone (`companion.offer === null`), hide the highlight and
+  the countdown, and change the button to "Generate photo · {X} Credits" using
+  `companion.photoCredits`. If the offer exists but is PRICED (`offer.creditCost > 0`),
+  the button names that promotional price instead.
 - Buttons stay disabled until `canAddPhotos`. The existing "Finishing her off" logic applies.
 
 ### 3.2 WF-MAI-02 · Character list — `MAI02-*`, `OFFER-*`
@@ -128,7 +132,7 @@ Standard card (no offer): current profile image, name, photo count, **Chat** and
 **Gallery** buttons. Gallery goes straight to `/my-ai/:id` without opening the chat.
 Keep the existing "Create character" action.
 
-**Offer card**, shown while `freePhotoOnOffer(companion, clock)` is true:
+**Offer card**, shown while `offerOpen(companion, clock)` is true:
 - A larger image card, so the character stays the main visual.
 - A compact overlay in the image's bottom-left corner. It must not cover the face.
   It is a small dark translucent pill containing:

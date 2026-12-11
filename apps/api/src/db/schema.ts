@@ -3744,6 +3744,22 @@ export const userCompanions = pgTable(
     offerPhotosRemaining: integer('offer_photos_remaining'),
     offerCreditCost: integer('offer_credit_cost'),
 
+    /*
+     * HER FACE, when her owner has chosen one.
+     *
+     * NULL means the picture she arrived with. The foreign key is declared in
+     * migration 0067 rather than here with `.references()` because
+     * `userCompanionPhotos` is defined BELOW this table and points back at it
+     * -- a circular reference TypeScript cannot resolve at module scope. The
+     * database holds the constraint (ON DELETE SET NULL); this column is how
+     * Drizzle reads and writes it.
+     *
+     * Deleting the chosen photograph therefore drops her back to the original
+     * by itself. Nothing here is about her identity: later renders come from
+     * the provider's character, not from our copy of any file.
+     */
+    profilePhotoId: uuid('profile_photo_id'),
+
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
