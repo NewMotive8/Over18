@@ -733,6 +733,14 @@ describe('the framework stays a framework', () => {
    *   paid-call       one started minute of a live call; minute 1 is reserved
    *                   around creating the provider session, so an unaffordable
    *                   call never becomes a billable session upstream.
+   *   my-ai-charging  one wardrobe photograph of a companion the customer made.
+   *                   Reserved before the provider is asked for a render and
+   *                   captured only once the file is on disk, because the
+   *                   render takes about a minute and the HTTP request that
+   *                   started it is long gone by then. It also owns the
+   *                   introductory free photograph, which is claimed BEFORE
+   *                   any price is read, so an unpriced environment still
+   *                   honours the offer instead of refusing it.
    *
    * Adding a caller here is a deliberate act: charging someone is not something
    * a module should be able to start doing unnoticed.
@@ -746,6 +754,7 @@ describe('the framework stays a framework', () => {
       .filter((rel) => IMPORTS_PAID_ACTION.test(read(rel)));
     expect(callers.sort()).toEqual([
       'services/content-unlock-service.ts',
+      'services/my-ai/my-ai-charging.ts',
       'services/paid-call-service.ts',
       'services/paid-chat-service.ts',
     ]);

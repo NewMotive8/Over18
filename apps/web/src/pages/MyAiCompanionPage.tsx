@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { MY_AI_OUTFITS, type MyAiCompanion, type MyAiPhoto } from '@over18/shared';
 import { ApiRequestError, myAiApi } from '../lib/api';
 import { absoluteMediaUrl } from '../lib/media';
@@ -49,7 +49,26 @@ export default function MyAiCompanionPage() {
   const [photos, setPhotos] = useState<MyAiPhoto[] | null>(null);
   const [missing, setMissing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [composing, setComposing] = useState(false);
+  /*
+   * Short of Credits is not the same kind of refusal as the others. Nothing is
+   * broken and retrying will not help -- the one useful thing is a way to the
+   * Credits store, so the notice carries a link instead of a dead end.
+   */
+  const [noticeNeedsCredits, setNoticeNeedsCredits] = useState(false);
+  /*
+   * ── ARRIVED FROM THE "CREATE FREE PHOTO" COUNTDOWN ────────────────────────
+   *
+   * The My AI card links here with `?dress=free` rather than firing a render
+   * from the list. The free photo is the one that turns somebody into a
+   * returning customer and there is exactly one of it, so it is spent on an
+   * outfit they picked — this just opens the picker for them.
+   *
+   * Read once, on mount. Leaving it reactive would reopen the composer every
+   * time the component re-rendered with the parameter still in the URL,
+   * including straight after someone closed it.
+   */
+  const [search] = useSearchParams();
+  const [composing, setComposing] = useState(() => search.get('dress') === 'free');
   const [starting, setStarting] = useState(false);
   /**
    * Whether to invite the user to dress her.
@@ -85,6 +104,7 @@ export default function MyAiCompanionPage() {
       if (err instanceof ApiRequestError && (err.status === 404 || err.status === 401)) {
         setMissing(true);
       } else {
+        setNoticeNeedsCredits(false);
         setNotice('We could not load her just now.');
       }
     });
@@ -128,6 +148,7 @@ export default function MyAiCompanionPage() {
   const createPhoto = async (input: { prompt?: string; style: string; outfit?: string }) => {
     setStarting(true);
     setNotice(null);
+    setNoticeNeedsCredits(false);
     try {
       await myAiApi.createPhoto(id, input);
       // Re-read rather than splicing the new one in: the gallery's order is
@@ -142,6 +163,7 @@ export default function MyAiCompanionPage() {
       setDressPrompt(false);
       rememberDressPromptDismissed(id);
     } catch (err) {
+      setNoticeNeedsCredits(err instanceof ApiRequestError && err.code === 'insufficient_credits');
       setNotice(
         err instanceof ApiRequestError
           ? err.message
@@ -155,6 +177,7 @@ export default function MyAiCompanionPage() {
   const removePhoto = async (photo: MyAiPhoto) => {
     setDeletingPhoto(photo.id);
     setNotice(null);
+    setNoticeNeedsCredits(false);
     try {
       await myAiApi.removePhoto(id, photo.id);
       setPhotos((prev) => (prev ?? []).filter((p) => p.id !== photo.id));
@@ -234,6 +257,14 @@ export default function MyAiCompanionPage() {
           className="rounded-lg border border-rose-900 bg-rose-950/40 px-3 py-2 text-sm text-rose-200"
         >
           {notice}
+          {noticeNeedsCredits && (
+            <>
+              {' '}
+              <Link to="/credits" className="font-semibold text-rose-100 underline underline-offset-2">
+                Get Credits
+              </Link>
+            </>
+          )}
         </p>
       )}
 

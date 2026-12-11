@@ -1,4 +1,6 @@
+import { offerDurationFromMinutes, offerDurationToMinutes } from '@over18/shared';
 import type {
+  EconomyOfferDurationUnit,
   ActionCostInput,
   AdminPackVersion,
   AdminPlanVersion,
@@ -563,16 +565,62 @@ export interface RewardRow {
   enabled: boolean;
 }
 
+/**
+ * One offer, as the Admin screen holds it while being typed.
+ *
+ * `durationValue` and `durationUnit` are TWO FIELDS for ONE stored number.
+ * An operator thinks in days or hours; the server stores minutes. Keeping the
+ * unit in the form means the screen can show "1 day" where it was saved as
+ * 1440, instead of making somebody count.
+ */
+export interface OfferRow {
+  offerKey: string;
+  enabled: boolean;
+  durationValue: string;
+  durationUnit: EconomyOfferDurationUnit;
+  photoCount: string;
+  /** Blank is refused: a free offer is an explicit 0, so nobody guesses. */
+  creditCost: string;
+  eligibility: string;
+}
+
 export interface RulesetForm {
   actionCosts: ActionCostRow[];
   /** One entry per catalogue allowance; blank means not set. */
   allowances: Record<string, string>;
   rewards: RewardRow[];
+  /** One row per catalogue offer. Always present, enabled or not. */
+  offers: OfferRow[];
+}
+
+/**
+ * A row for an offer the ruleset does not configure.
+ *
+ * SWITCHED OFF, with the agreed defaults filled in: 24 hours, one photograph,
+ * free, everyone. So an operator who wants the offer ticks one box rather
+ * than researching what the numbers were meant to be — and an operator who
+ * does not is left with an offer that grants nothing.
+ */
+export function defaultOfferRow(offerKey: string): OfferRow {
+  return {
+    offerKey,
+    enabled: false,
+    durationValue: '24',
+    durationUnit: 'hours',
+    photoCount: '1',
+    creditCost: '0',
+    eligibility: 'all',
+  };
 }
 
 /** An empty ruleset form: no action cost, no reward, every catalogue allowance blank. */
 export function emptyRulesetForm(catalogue: Catalogue): RulesetForm {
-  return { actionCosts: [], allowances: Object.fromEntries(catalogue.allowances.map((key) => [key, ''])), rewards: [] };
+  return {
+    actionCosts: [],
+    allowances: Object.fromEntries(catalogue.allowances.map((key) => [key, ''])),
+    rewards: [],
+    offers: Object.keys(catalogue.offers).map(defaultOfferRow),
+  };
 }
 
 /** A form holding a ruleset's values: to edit its draft, or to start one from it. */
@@ -589,6 +637,25 @@ export function rulesetFormFrom(ruleset: RulesetDraftInput, catalogue: Catalogue
     })),
     allowances,
     rewards: ruleset.rewards.map((r) => ({ rewardKey: r.rewardKey, credits: asText(r.credits), perUserCap: asText(r.perUserCap), enabled: r.enabled })),
+    /*
+     * A row for every catalogue offer, whether or not this ruleset configures
+     * it, so a new offer appears on the screen as soon as it is added to the
+     * catalogue rather than only after somebody has saved one.
+     */
+    offers: Object.keys(catalogue.offers).map((key) => {
+      const stored = (ruleset.offers ?? []).find((o) => o.offerKey === key);
+      if (!stored) return defaultOfferRow(key);
+      const { value, unit } = offerDurationFromMinutes(stored.durationMinutes);
+      return {
+        offerKey: key,
+        enabled: stored.enabled,
+        durationValue: asText(value),
+        durationUnit: unit,
+        photoCount: asText(stored.photoCount),
+        creditCost: asText(stored.creditCost),
+        eligibility: stored.eligibility,
+      };
+    }),
   };
 }
 
@@ -645,8 +712,38 @@ export function rulesetDraftFromForm(form: RulesetForm, catalogue: Catalogue): P
       enabled: row.enabled,
     };
   });
+  /*
+   * ONLY THE ENABLED OFFERS ARE SENT.
+   *
+   * A switched-off row is the absence of an offer, not an offer with a false
+   * in it: sending it would leave a disabled row in every published ruleset
+   * forever, and an operator reading the diff would see an offer change where
+   * nothing was offered either side.
+   */
+  const offers = form.offers
+    .filter((row) => row.enabled)
+    .map((row) => {
+      const label = `Offer ${row.offerKey}`;
+      const value = wholeNumber(row.durationValue, `${label}: availability`, errors);
+      return {
+        offerKey: row.offerKey,
+        enabled: true,
+        durationMinutes: value === null ? null : offerDurationToMinutes(value, row.durationUnit),
+        photoCount: wholeNumber(row.photoCount, `${label}: photos per character`, errors),
+        /*
+         * Required, and zero is a perfectly good answer. Blank is NOT: a
+         * promotional price nobody typed must not become free by default, so
+         * the operator states it. `wholeNumber` already accepts 0; the server
+         * refuses anything negative.
+         */
+        creditCost: wholeNumber(row.creditCost, `${label}: price per photo`, errors),
+        eligibility: row.eligibility,
+      };
+    });
   // Every missing unit or required number above recorded an error; the body is only sent without one.
-  return errors.length > 0 ? { ok: false, errors } : { ok: true, body: { actionCosts, allowances, rewards } as RulesetDraftInput };
+  return errors.length > 0
+    ? { ok: false, errors }
+    : { ok: true, body: { actionCosts, allowances, rewards, offers } as RulesetDraftInput };
 }
 
 /* ------------------------------------------------------------------ *

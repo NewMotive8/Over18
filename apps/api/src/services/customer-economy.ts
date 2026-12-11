@@ -129,6 +129,28 @@ export async function readCustomerCommercialState(db: Db, user: SafeUser): Promi
   };
 }
 
+/**
+ * Is this customer Premium?
+ *
+ * HERE, AND ONLY HERE, because Premium is derived in exactly one place in
+ * this codebase and a second derivation is how two screens come to disagree
+ * about what somebody has paid for. `subscription-state.test.ts` pins that
+ * rule by listing who may touch the subscription service at all.
+ *
+ * So anything else that needs the answer -- a promotional offer aimed at
+ * Premium customers, say -- asks this rather than resolving a subscription
+ * for itself.
+ *
+ * `null` means UNRESOLVABLE, not "no". A caller gating a benefit should treat
+ * it as not-entitled; a caller gating a restriction should not punish someone
+ * for a lookup that failed.
+ */
+export async function isPremium(db: Db, userId: string): Promise<boolean | null> {
+  const subscription = await resolveSubscription(db, userId);
+  if (!subscription.ok) return null;
+  return subscription.tier === 'premium';
+}
+
 /* ------------------------------------------------------------------ *
  * A subscriber's own subscription, for managing it
  * ------------------------------------------------------------------ */

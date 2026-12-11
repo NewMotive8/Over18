@@ -102,6 +102,35 @@ const rulesetDraftSchema = {
         },
       },
       allowances: { type: 'object', maxProperties: 50, additionalProperties: { type: 'integer' } },
+      /*
+       * OPTIONAL, unlike its siblings. A draft saved before offers existed, or
+       * one submitted by an Admin build that predates them, carries no key at
+       * all -- and `additionalProperties: false` STRIPS what it does not
+       * declare rather than refusing it, so a missing declaration here is a
+       * silent loss rather than an error anybody would notice.
+       *
+       * The types are deliberately loose: every value is checked by
+       * `economy-admin-service`, which names the offending field in a message
+       * an operator can act on. A schema rejection would be a flat 400 about
+       * a JSON path instead.
+       */
+      offers: {
+        type: 'array',
+        maxItems: 20,
+        items: {
+          type: 'object',
+          required: ['offerKey', 'enabled', 'durationMinutes', 'photoCount', 'creditCost', 'eligibility'],
+          additionalProperties: false,
+          properties: {
+            offerKey: { type: 'string', maxLength: 64 },
+            enabled: { type: 'boolean' },
+            durationMinutes: { type: 'integer' },
+            photoCount: { type: 'integer' },
+            creditCost: { type: 'integer' },
+            eligibility: { type: 'string', maxLength: 32 },
+          },
+        },
+      },
       rewards: {
         type: 'array',
         maxItems: 100,

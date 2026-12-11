@@ -8,8 +8,9 @@ import {
   type UserCompanionPhotoRow,
   type UserCompanionRow,
 } from '../../db/schema.js';
-import type { MyAiEnv } from '../../env.js';
+import type { CommerceEnv, MyAiEnv } from '../../env.js';
 import { downloadImage, removeImage } from './media.js';
+import { settlePhotoCharge, type PhotoCharge } from './my-ai-charging.js';
 import { OhRequestError, generateImage, getJobStatus } from './oh-client.js';
 
 /**
@@ -119,7 +120,7 @@ export async function countGenerating(db: Db, userId: string): Promise<number> {
 export async function createPhoto(
   db: Db,
   companionId: string,
-  input: { prompt: string; style: string; outfit?: string | null },
+  input: { prompt: string; style: string; outfit?: string | null; offerClaim?: boolean },
 ): Promise<UserCompanionPhotoRow> {
   const [row] = await db
     .insert(userCompanionPhotos)
@@ -130,6 +131,9 @@ export async function createPhoto(
       prompt: input.prompt.trim(),
       outfit: input.outfit ?? null,
       style: input.style,
+      // Which photograph spent her free wardrobe photo, so a failed render can
+      // hand the entitlement back a minute later when the request is long gone.
+      offerClaim: input.offerClaim ?? false,
       status: 'generating',
     })
     .returning();
@@ -176,6 +180,16 @@ export interface PhotoGenerationDeps {
   };
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  /**
+   * How this photograph was paid for, decided at acceptance by the route.
+   *
+   * Passed in rather than re-derived here because the decision belongs to the
+   * moment the customer tapped the button: a render accepted inside the free
+   * window stays free even though it finishes outside it, and re-reading the
+   * window a minute later would charge for exactly that case.
+   */
+  commerce?: Pick<CommerceEnv, 'enabled'>;
+  charge?: PhotoCharge;
 }
 
 const fail = (db: Db, id: string, message: string) =>
@@ -192,6 +206,36 @@ export async function runPhotoGeneration(
   deps: PhotoGenerationDeps,
   photoId: string,
 ): Promise<void> {
+  const outcome = await attemptPhoto(deps, photoId);
+
+  /*
+   * ── SETTLED ONCE, WHATEVER HAPPENED ─────────────────────────────────────
+   *
+   * Every way out of `attemptPhoto` reports an outcome, so there is exactly
+   * one place that consumes the hold or gives it back. Doing it at each
+   * failure site instead would be five chances to forget one -- and a
+   * forgotten release is Credits held against a photograph that will never
+   * arrive, which the customer sees as money quietly missing.
+   *
+   * Settling must never turn a finished photograph into a failed one, so a
+   * fault here is logged and swallowed: the render is already recorded, and
+   * the hold is recoverable from `paid_actions` by hand.
+   */
+  if (deps.charge && deps.commerce) {
+    await settlePhotoCharge(deps.db, deps.commerce, photoId, deps.charge, outcome).catch((cause) =>
+      deps.log.error(
+        { photoId, outcome, cause: String(cause) },
+        'my-ai photo: the charge could not be settled',
+      ),
+    );
+  }
+}
+
+/** Drive the render and say only whether it came off. Never throws. */
+async function attemptPhoto(
+  deps: PhotoGenerationDeps,
+  photoId: string,
+): Promise<'succeeded' | 'failed'> {
   const { db, env, log } = deps;
   const sleep = deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   const now = deps.now ?? (() => Date.now());
@@ -203,7 +247,9 @@ export async function runPhotoGeneration(
       .innerJoin(userCompanions, eq(userCompanions.id, userCompanionPhotos.companionId))
       .where(eq(userCompanionPhotos.id, photoId))
       .limit(1);
-    if (!found) return;
+    // Deleted before the provider was even asked: nothing was rendered, so
+    // nothing is owed.
+    if (!found) return 'failed';
 
     const { photo, companion } = found;
 
@@ -216,7 +262,7 @@ export async function runPhotoGeneration(
     if (companion.providerCharacterId === null) {
       log.warn({ photoId }, 'my-ai photo: companion has no provider id');
       await fail(db, photoId, 'She is not ready for new photos yet.');
-      return;
+      return 'failed';
     }
 
     const job = await startImageJob(env, companion, photo.prompt, photo.style, log, photoId);
@@ -235,7 +281,7 @@ export async function runPhotoGeneration(
       if (polled.status === 'failed') {
         log.warn({ photoId, providerDetail: polled.error }, 'my-ai photo failed at the provider');
         await fail(db, photoId, 'That photo could not be made. Try describing it differently.');
-        return;
+        return 'failed';
       }
       if (polled.status === 'completed' && polled.url) {
         url = polled.url;
@@ -246,7 +292,7 @@ export async function runPhotoGeneration(
     if (!url) {
       log.warn({ photoId }, 'my-ai photo timed out');
       await fail(db, photoId, 'That photo took too long. Please try again.');
-      return;
+      return 'failed';
     }
 
     const imagePath = await downloadImage(url, deps.storageDir, 'my-ai/photos', photoId, sleep);
@@ -261,10 +307,17 @@ export async function runPhotoGeneration(
     if (finished.length === 0) {
       await removeImage(imagePath, deps.storageDir);
       log.info({ photoId }, 'my-ai photo was deleted while being made; file discarded');
-      return;
+      /*
+       * SUCCEEDED, even though the row is gone. The provider rendered it and
+       * we were billed for it; the customer deleted their copy afterwards.
+       * Releasing here would make "delete it quickly" a way to get free
+       * photographs.
+       */
+      return 'succeeded';
     }
 
     log.info({ photoId }, 'my-ai photo ready');
+    return 'succeeded';
   } catch (cause) {
     log.error(
       { photoId, providerDetail: cause instanceof OhRequestError ? cause.providerDetail : String(cause) },
@@ -275,6 +328,7 @@ export async function runPhotoGeneration(
       photoId,
       cause instanceof OhRequestError ? cause.message : 'That photo could not be made.',
     ).catch(() => {});
+    return 'failed';
   }
 }
 

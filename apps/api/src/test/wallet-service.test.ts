@@ -1092,11 +1092,27 @@ describe('only three modules move Credits: admin support (P2.4), paid actions (P
       'services/admin-wallet-service.ts',
       'services/content-unlock-service.ts',
       'services/customer-economy.ts',
+      'services/my-ai/my-ai-charging.ts',
       'services/paid-action-service.ts',
+      'services/paid-call-service.ts',
+      'services/paid-chat-service.ts',
       'services/payment-service.ts',
     ]);
     // P8.2 takes the error type alone, to say "not enough Credits" in its own words.
     expect(importsFrom('services/content-unlock-service.ts', /\.\/wallet-service\.js/)).toEqual(['WalletError']);
+    /*
+     * The three paid surfaces do the same: each refuses in its own words, and
+     * each spends through `paid-action-service` rather than touching a wallet.
+     * The test above is what holds that line -- it names the only three
+     * modules allowed to CHANGE a wallet, and none of these is one of them.
+     */
+    expect(importsFrom('services/my-ai/my-ai-charging.ts', /\.\.\/wallet-service\.js/)).toEqual(['WalletError']);
+    expect(importsFrom('services/paid-chat-service.ts', /\.\/wallet-service\.js/)).toEqual(['WalletError']);
+    expect(importsFrom('services/paid-call-service.ts', /\.\/wallet-service\.js/)).toEqual([
+      'CREDITS_CURRENCY',
+      'WalletError',
+      'readCommercialWallet',
+    ]);
     expect(importsFrom('services/customer-economy.ts', /\.\/wallet-service\.js/)).toEqual(['CREDITS_CURRENCY', 'readCommercialWallet']);
     expect(importsFrom('routes/admin-wallets.ts', /\.\.\/services\/wallet-service\.js/)).toEqual(['WalletError']);
     expect(importsFrom('services/admin-user-service.ts', /\.\/wallet-service\.js/)).toEqual(['readWalletSummaries']);

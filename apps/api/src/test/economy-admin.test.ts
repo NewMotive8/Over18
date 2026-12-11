@@ -518,3 +518,175 @@ describe('compatibility with P1.3, and the economy stays dark', () => {
     expect(on.plans[0]).not.toHaveProperty('features');
   });
 });
+
+/**
+ * OFFERS & PROMOTIONS — the fourth part of the one ruleset draft.
+ *
+ * What makes an offer different from everything else on these screens is that
+ * it is GRANTED, and a grant must keep its own terms after the configuration
+ * it came from has changed. These tests cover the configuration half: that an
+ * offer can be drafted and published, that it cannot promise something the
+ * ruleset cannot price, and that it is not compulsory. The grant half -- the
+ * snapshot on the companion, and the money -- lives in `my-ai-money.test.ts`.
+ */
+describe('offers and promotions', () => {
+  const OFFER = (over: Record<string, unknown> = {}) => ({
+    offerKey: 'welcome_wardrobe',
+    enabled: true,
+    durationMinutes: 24 * 60,
+    photoCount: 1,
+    creditCost: 0,
+    eligibility: 'all',
+    ...over,
+  });
+  /** Action costs that price what the welcome offer grants. */
+  const PRICED = [cost('image', 'per_action', 7), cost('my_ai_photo', 'per_action', 20)];
+
+  it('offers the catalogue and its eligibilities to the screen', async () => {
+    const admin = await account('admin');
+    const { catalogue } = await config(admin);
+    expect(catalogue.offers).toHaveProperty('welcome_wardrobe');
+    expect(catalogue.offers.welcome_wardrobe.grants).toBe('my_ai_photo');
+    expect([...catalogue.offerEligibilities]).toEqual(['all', 'premium', 'free']);
+  });
+
+  it('drafts and publishes an offer with the rest of the ruleset', async () => {
+    const admin = await account('admin');
+    const saved = await call(admin, 'PUT', '/admin/economy/ruleset/draft', RULESET({ actionCosts: PRICED, offers: [OFFER()] }));
+    expect(saved.statusCode, saved.body).toBe(200);
+
+    // It comes back on the draft, so the screen can show what was saved.
+    const drafted = (await config(admin)).rulesets.find((r) => r.state === 'draft');
+    expect(drafted!.offers).toEqual([OFFER()]);
+
+    expect((await publish(admin)).statusCode).toBe(200);
+    const live = await resolveRuleset(economyOn.db, await economyNow(economyOn.db));
+    expect(live.ok && live.value.offers.get('welcome_wardrobe')).toMatchObject({
+      durationMinutes: 1440,
+      photoCount: 1,
+      creditCost: 0,
+      eligibility: 'all',
+    });
+  });
+
+  it('shows an offer change in the publish review, like any other field', async () => {
+    /*
+     * The one change on this screen that cannot be taken back. The terms are
+     * copied onto a character when she is made, so an operator who publishes
+     * a shorter window or a higher price without seeing it has already done it
+     * to everybody made afterwards. It belongs in the diff beside the rest.
+     */
+    const admin = await account('admin');
+    await call(admin, 'PUT', '/admin/economy/ruleset/draft', RULESET({ actionCosts: PRICED, offers: [OFFER()] }));
+    expect((await publish(admin)).statusCode).toBe(200);
+
+    // Now change the offer, and look at what review says before publishing.
+    await call(
+      admin,
+      'PUT',
+      '/admin/economy/ruleset/draft',
+      RULESET({ actionCosts: PRICED, offers: [OFFER({ durationMinutes: 60, creditCost: 5 })] }),
+    );
+    const review = await call(admin, 'GET', '/admin/economy/publish/review');
+    const body = JSON.parse(review.body) as { diff: Array<{ changes: Array<{ field: string; before: unknown; after: unknown }> }> };
+    const changes = body.diff.flatMap((d) => d.changes);
+    const offer = changes.find((c) => c.field === 'offers.welcome_wardrobe');
+
+    expect(offer, JSON.stringify(changes)).toBeDefined();
+    expect(offer!.before).toMatchObject({ durationMinutes: 1440, creditCost: 0 });
+    expect(offer!.after).toMatchObject({ durationMinutes: 60, creditCost: 5 });
+  });
+
+  it('publishes perfectly well with no offer at all', async () => {
+    /*
+     * An offer is never compulsory. Requiring one would block a draft that
+     * only moves a credit-pack price in an environment nobody runs promotions
+     * in -- which is the same mistake as a mandatory allowance.
+     */
+    const admin = await account('admin');
+    await call(admin, 'PUT', '/admin/economy/ruleset/draft', RULESET({ offers: [] }));
+    expect((await publish(admin)).statusCode).toBe(200);
+  });
+
+  it('accepts a draft from an older screen that sends no offers key', async () => {
+    // A saved draft from before offers existed must stay saveable.
+    const admin = await account('admin');
+    const body = RULESET();
+    delete (body as Record<string, unknown>).offers;
+    expect((await call(admin, 'PUT', '/admin/economy/ruleset/draft', body)).statusCode).toBe(200);
+  });
+
+  it('refuses an enabled offer for an action nothing prices', async () => {
+    /*
+     * The offer covers the first photograph; afterwards the customer meets the
+     * ordinary price. If nothing prices it they meet a refusal instead, which
+     * is a worse experience than never having been offered anything. Caught at
+     * publish, where the whole ruleset is visible at once.
+     */
+    const admin = await account('admin');
+    await call(admin, 'PUT', '/admin/economy/ruleset/draft', RULESET({ offers: [OFFER()] }));
+    const res = await publish(admin);
+    expect(res.statusCode).toBe(409);
+    expect(res.json<{ messages: string[] }>().messages.join(' ')).toContain('my_ai_photo has no enabled action cost');
+  });
+
+  it('allows a disabled offer to name an unpriced action', async () => {
+    // Nothing is promised, so there is nothing to fail to honour.
+    const admin = await account('admin');
+    await call(admin, 'PUT', '/admin/economy/ruleset/draft', RULESET({ offers: [OFFER({ enabled: false })] }));
+    expect((await publish(admin)).statusCode).toBe(200);
+  });
+
+  it('refuses terms that promise nothing, and an unknown offer', async () => {
+    const admin = await account('admin');
+    for (const [over, expected] of [
+      [{ photoCount: 0 }, 'offers[0].photoCount'],
+      [{ durationMinutes: 0 }, 'offers[0].durationMinutes'],
+      [{ creditCost: -1 }, 'offers[0].creditCost'],
+      [{ eligibility: 'vips' }, 'offers[0].eligibility'],
+      [{ offerKey: 'summer_sale' }, 'offers[0].offerKey'],
+    ] as const) {
+      const res = await call(admin, 'PUT', '/admin/economy/ruleset/draft', RULESET({ actionCosts: PRICED, offers: [OFFER(over)] }));
+      expect(res.statusCode, JSON.stringify(over)).toBe(400);
+      expect(res.body, JSON.stringify(over)).toContain(expected);
+    }
+  });
+
+  it('takes a promotional price of zero, which an action cost would refuse', async () => {
+    // The difference is deliberate: a 0 action cost is a price nobody set,
+    // while a 0 promotional price is the whole point of most offers.
+    const admin = await account('admin');
+    expect((await call(admin, 'PUT', '/admin/economy/ruleset/draft', RULESET({ actionCosts: PRICED, offers: [OFFER({ creditCost: 0 })] }))).statusCode).toBe(200);
+  });
+});
+
+describe('zero-Credit character creation', () => {
+  it('publishes an ENABLED creation cost of zero', async () => {
+    /*
+     * Asked for explicitly: free creation must not be expressed by switching
+     * the action off, because then the Admin screen states the opposite of
+     * what is true. `my_ai_companion` is the one action the catalogue opts in.
+     */
+    const admin = await account('admin');
+    const saved = await call(admin, 'PUT', '/admin/economy/ruleset/draft', RULESET({
+      actionCosts: [cost('image', 'per_action', 7), cost('my_ai_companion', 'per_action', 0)],
+    }));
+    expect(saved.statusCode, saved.body).toBe(200);
+    expect((await publish(admin)).statusCode).toBe(200);
+
+    const live = await resolveRuleset(economyOn.db, await economyNow(economyOn.db));
+    const creation = live.ok ? live.value.actionCosts.find((c) => c.actionType === 'my_ai_companion') : null;
+    expect(creation).toMatchObject({ creditCost: 0, enabled: true });
+  });
+
+  it('still refuses a zero cost for every other action', async () => {
+    // The guard stays where it earns its keep: a consumable priced at 0 is
+    // indistinguishable from one nobody set, and the difference is a bill.
+    const admin = await account('admin');
+    const res = await call(admin, 'PUT', '/admin/economy/ruleset/draft', RULESET({
+      actionCosts: [cost('image', 'per_action', 0)],
+    }));
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toContain('a free action is disabled, not priced at 0');
+  });
+});

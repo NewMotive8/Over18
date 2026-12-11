@@ -9,7 +9,7 @@ import {
   type MyAiDraft,
 } from '@over18/shared';
 import type { Db } from '../db/client.js';
-import type { MyAiEnv } from '../env.js';
+import type { CommerceEnv, MyAiEnv } from '../env.js';
 import type { ReplyProvider } from '../services/character-reply.js';
 import { isInsideStorageRoot } from '../services/message-media-service.js';
 import {
@@ -27,6 +27,12 @@ import {
   runPhotoGeneration,
   toPhotoWire,
 } from '../services/my-ai/my-ai-photos.js';
+import {
+  chargeCompanionCreation,
+  chargePhoto,
+  readMyAiEconomy,
+  releasePhotoCharge,
+} from '../services/my-ai/my-ai-charging.js';
 import { outfitPhotoPrompt } from '../services/my-ai/oh-mapping.js';
 import {
   createCompanion,
@@ -59,14 +65,41 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  */
 export default async function myAiRoutes(
   app: FastifyInstance,
-  opts: { db: Db; myAi: MyAiEnv | null; storageDir: string; replyProvider: ReplyProvider },
+  opts: {
+    db: Db;
+    myAi: MyAiEnv | null;
+    storageDir: string;
+    replyProvider: ReplyProvider;
+    commerce: CommerceEnv;
+  },
 ) {
   const { db, storageDir } = opts;
 
   /** Everything this user has made, newest first. */
   app.get('/api/my-ai', { preHandler: app.requireAuth }, async (request) => {
     const rows = await listCompanions(db, request.currentUser!.id);
-    return { companions: rows.map(toWire) };
+    /*
+     * ONE INSTANT FOR THE WHOLE RESPONSE, and it is sent back.
+     *
+     * Every offer countdown is measured against the server's clock, so the
+     * client is given the clock it must measure against. Without it a phone
+     * running two minutes fast retires an offer two minutes early and
+     * disagrees with the same account's other device — which is exactly what
+     * "persists across sessions and devices" forbids.
+     *
+     * The ordinary photo price is read ONCE here and sent with every
+     * companion, so the wardrobe can name what a photograph costs before the
+     * customer commits instead of discovering it in a refusal. Null when
+     * nothing prices one, which the UI must show as unavailable rather than
+     * as free.
+     */
+    const now = new Date();
+    const economy = await readMyAiEconomy(db, opts.commerce);
+    const photoCredits = economy.photo.ok ? economy.photo.credits : null;
+    return {
+      companions: rows.map((row) => toWire(row, now, photoCredits)),
+      serverTime: now.toISOString(),
+    };
   });
 
   /**
@@ -101,6 +134,37 @@ export default async function myAiRoutes(
         });
       }
 
+      /*
+       * ── HOW MANY COMPANIONS THIS ACCOUNT MAY HOLD ─────────────────────────
+       *
+       * Admin-configured, and the brake on the free wardrobe photo rather than
+       * the price: creation is free, so without a cap the offer is unbounded —
+       * ten companions is ten free renders, each on top of the render that
+       * drew her. An unconfigured cap means no cap, which is how this has
+       * always behaved; a ceiling is never invented here.
+       *
+       * Failed and still-generating companions COUNT. Each consumed a provider
+       * render, which is the cost the cap exists to bound, and excluding them
+       * would make "just let them fail" a way around it.
+       *
+       * BESIDE THE VALIDATION, BEFORE THE PROVIDER CHECK, for the reason stated
+       * there: being at your limit is true whether or not this environment can
+       * render anything, so the route's contract does not shift with
+       * deployment state. The CHARGE is the opposite case and stays below —
+       * nobody is charged where no photograph can be made.
+       */
+      const economy = await readMyAiEconomy(db, opts.commerce);
+      const held = await listCompanions(db, request.currentUser!.id);
+      if (economy.cap.ok && held.length >= economy.cap.max) {
+        return reply.code(409).send({
+          error: 'companion_limit_reached',
+          message:
+            economy.cap.max === 1
+              ? 'You can have one companion. Delete her to make another.'
+              : `You can have ${economy.cap.max} companions. Delete one to make another.`,
+        });
+      }
+
       if (!opts.myAi) {
         /*
          * No provider key in this environment. A plain, honest answer rather
@@ -127,6 +191,30 @@ export default async function myAiRoutes(
         });
       }
 
+      /*
+       * CREATION IS FREE UNTIL SOMEONE PRICES IT. `readMyAiEconomy` answers
+       * `{ok:false, reason:'free'}` for an absent or disabled cost.
+       *
+       * AND `{ok:true, credits:0}` for the deliberate free creation we ship
+       * with: `my_ai_companion` is the one action an operator may enable at
+       * zero, so that "free" is a price they can see and change rather than
+       * an action that looks switched off. There is still nothing to charge —
+       * the framework refuses an amount below 1, rightly, since a zero-Credit
+       * hold is a no-op with a paper trail — so the number is checked here
+       * and not just `ok`.
+       */
+      if (economy.creation.ok && economy.creation.credits > 0) {
+        const paid = await chargeCompanionCreation(
+          db,
+          opts.commerce,
+          request.currentUser!.id,
+          request.id,
+        );
+        if (!paid.ok) {
+          return reply.code(paid.status).send({ error: paid.error, message: paid.message });
+        }
+      }
+
       const draft = request.body as MyAiDraft;
       const row = await createCompanion(db, request.currentUser!.id, draft);
 
@@ -137,7 +225,7 @@ export default async function myAiRoutes(
        * and the `catch` is belt and braces against a bug in that promise.
        */
       void runGeneration(
-        { db, env: opts.myAi, storageDir, log: request.log },
+        { db, env: opts.myAi, storageDir, log: request.log, commerce: opts.commerce },
         row.id,
       ).catch((cause) => request.log.error({ cause: String(cause) }, 'my-ai generation escaped its handler'));
 
@@ -270,22 +358,68 @@ export default async function myAiRoutes(
       const body = request.body as { prompt?: string; style: string; outfit?: string };
       const chosen = body.outfit;
 
-      const photo = chosen
-        ? await createPhoto(db, id, {
-            prompt: outfitPhotoPrompt({
+      /*
+       * ── PAID FOR BEFORE THE PROVIDER IS CALLED ───────────────────────────
+       *
+       * Her free window is tried first, so somebody inside it is never charged
+       * even with Credits to spare, and never refused for having none. Outside
+       * it, Credits are RESERVED here and consumed only when the photograph
+       * actually arrives -- a render that fails costs nothing, which is the
+       * one thing a customer would notice immediately if it were wrong.
+       *
+       * Taken after the ownership, readiness and one-at-a-time checks, so none
+       * of those can refuse a request that has already moved money.
+       */
+      const charged = await chargePhoto(db, opts.commerce, {
+        userId: request.currentUser!.id,
+        companionId: companion.id,
+        requestId: request.id,
+      });
+      if (!charged.ok) {
+        const { status, error, message } = charged.refusal;
+        return reply.code(status).send({ error, message });
+      }
+
+      let photo;
+      try {
+        photo = chosen
+          ? await createPhoto(db, id, {
+              prompt: outfitPhotoPrompt({
+                outfit: chosen,
+                companionId: companion.id,
+                attributes: companion.attributes,
+              }),
+              style: body.style,
               outfit: chosen,
-              companionId: companion.id,
-              attributes: companion.attributes,
-            }),
-            style: body.style,
-            outfit: chosen,
-          })
-        : await createPhoto(db, id, { prompt: body.prompt!, style: body.style });
+              offerClaim: charged.charge.kind === 'offer',
+            })
+          : await createPhoto(db, id, {
+              prompt: body.prompt!,
+              style: body.style,
+              offerClaim: charged.charge.kind === 'offer',
+            });
+      } catch (cause) {
+        /*
+         * The row could not even be written, so there is nothing to generate
+         * and nothing to settle later. Give back whatever was just taken
+         * rather than leaving Credits on hold against work that will never
+         * run. `settlePhotoCharge` returns a promotional photograph via the
+         * photo row, which does not exist here, so this takes the companion
+         * id and puts the count back directly.
+         */
+        await releasePhotoCharge(db, opts.commerce, charged.charge, id).catch((settleFailed) =>
+          request.log.error(
+            { cause: String(settleFailed) },
+            'my-ai: could not release a charge for a photo that was never recorded',
+          ),
+        );
+        throw cause;
+      }
 
       // Not awaited: the response goes back now and the work continues behind
       // it. `runPhotoGeneration` never throws.
       void runPhotoGeneration(
-        { db, env: opts.myAi, storageDir, log: request.log },
+        { db, env: opts.myAi, storageDir, log: request.log, commerce: opts.commerce, charge: charged.charge },
         photo.id,
       ).catch((cause) =>
         request.log.error({ cause: String(cause) }, 'my-ai photo generation escaped its handler'),

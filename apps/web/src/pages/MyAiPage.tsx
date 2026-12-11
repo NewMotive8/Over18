@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import type { MyAiCompanion, MyAiDraft } from '@over18/shared';
+import {
+  offerOpen,
+  serverClockFrom,
+  type MyAiCompanion,
+  type MyAiDraft,
+  type ServerClock,
+} from '@over18/shared';
 import { ApiRequestError, myAiApi } from '../lib/api';
 import { MyAiSignInRequired } from '../lib/myAiDraft';
 import { absoluteMediaUrl } from '../lib/media';
@@ -9,6 +15,7 @@ import CreateFlow from '../components/my-ai/CreateFlow';
 import PageHeader from '../components/PageHeader';
 import { MessageIcon, MyAiIcon } from '../components/icons';
 import CreatingPortrait from '../components/my-ai/CreatingPortrait';
+import OfferCountdown from '../components/my-ai/OfferCountdown';
 
 /**
  * My AI — where a user builds and keeps their own companion.
@@ -66,7 +73,25 @@ const outstanding = (c: MyAiCompanion) =>
  * one tap away, rather than crowding a picture with controls — which also
  * means nothing here can be tapped by accident while scrolling past.
  */
-function CompanionCard({ companion }: { companion: MyAiCompanion }) {
+function CompanionCard({
+  companion,
+  clock,
+}: {
+  companion: MyAiCompanion;
+  clock: ServerClock;
+}) {
+  /*
+   * ── THE OFFER, RE-JUDGED AS THE SECONDS RUN OUT ───────────────────────────
+   *
+   * The server withholds `freePhotoExpiresAt` once the offer is spent or gone,
+   * so on load this is simply "did the server send a deadline". But a card can
+   * sit on screen for the whole window, so the countdown tells us when it
+   * lapses and both it and the CTA go together. Without this the timer would
+   * vanish at zero and leave a free button that is no longer free.
+   */
+  const [lapsed, setLapsed] = useState(false);
+  const onOffer = !lapsed && offerOpen(companion, clock);
+
   return (
     /* The card and the chat button are SIBLINGS, not nested links: an <a>
        inside an <a> is invalid and browsers resolve it by dropping one. */
@@ -142,6 +167,17 @@ function CompanionCard({ companion }: { companion: MyAiCompanion }) {
           <p className="text-2xl font-semibold text-white">{companion.name}</p>
           <p className="text-sm text-zinc-300">{companion.age} years</p>
         </div>
+
+        {/* Over her picture, top-left, clear of the name at the bottom. */}
+        {onOffer && companion.offer && (
+          <OfferCountdown
+            expiresAt={companion.offer.expiresAt}
+            clock={clock}
+            credits={companion.offer.creditCost}
+            photosRemaining={companion.offer.photosRemaining}
+            onExpired={() => setLapsed(true)}
+          />
+        )}
       </div>
       </Link>
 
@@ -154,6 +190,44 @@ function CompanionCard({ companion }: { companion: MyAiCompanion }) {
       >
         <MessageIcon className="h-5 w-5" />
       </Link>
+
+      {/*
+        * ── THE FREE PHOTO, OFFERED WHERE THE COUNTDOWN IS ────────────────────
+        *
+        * A sibling of the card's link, not nested inside it: an <a> within an
+        * <a> is invalid and the browser silently drops one of them, which
+        * would make either this or the whole card dead.
+        *
+        * It goes to her page with the wardrobe open rather than firing the
+        * render from here. The free photo is the one that converts someone
+        * into a returning customer, and spending it on an outfit they did not
+        * choose would waste it — so the tap opens the choice, and the choice
+        * spends it.
+        *
+        * Disabled, not hidden, until she can be photographed: the provider
+        * mints the id its image endpoint needs a dozen-odd seconds after her
+        * picture appears, and a live button in that window is one that fails.
+        */}
+      {onOffer &&
+        companion.offer &&
+        (companion.canAddPhotos ? (
+          <Link
+            to={`/my-ai/${companion.id}?dress=free`}
+            className="block border-t border-zinc-800 bg-rose-600/15 px-4 py-3 text-center text-sm font-semibold text-rose-100 transition-colors hover:bg-rose-600/30"
+          >
+            {/* The button names the price it will charge, which at the usual
+                zero is "free" and otherwise is the discounted amount. */}
+            {companion.offer.creditCost === 0
+              ? 'Create free photo'
+              : `Create photo · ${companion.offer.creditCost} Credits`}
+          </Link>
+        ) : (
+          <p className="border-t border-zinc-800 px-4 py-3 text-center text-sm text-zinc-500">
+            {companion.offer.creditCost === 0
+              ? 'Finishing her off — your free photo is next'
+              : 'Finishing her off — your offer photo is next'}
+          </p>
+        ))}
     </div>
   );
 }
@@ -163,6 +237,15 @@ export default function MyAiPage() {
   const [companions, setCompanions] = useState<MyAiCompanion[] | null>(null);
   const [creatingAnother, setCreatingAnother] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  /**
+   * The offset between this device's clock and the server's.
+   *
+   * Every free-photo countdown is rendered through this, so two phones on one
+   * account show the same remaining time however far their own clocks have
+   * drifted. Zero until the first response arrives, which is simply "trust
+   * this device" — the behaviour before any of this existed.
+   */
+  const [clock, setClock] = useState<ServerClock>({ skewMs: 0 });
 
   /** Set on unmount so a poll in flight cannot update a dead component. */
   const live = useRef(true);
@@ -178,7 +261,9 @@ export default function MyAiPage() {
     myAiApi
       .list()
       .then((res) => {
-        if (!cancelled) setCompanions(res.companions);
+        if (cancelled) return;
+        setCompanions(res.companions);
+        if (res.serverTime) setClock(serverClockFrom(res.serverTime));
       })
       .catch((err) => {
         if (cancelled) return;
@@ -249,7 +334,8 @@ export default function MyAiPage() {
       if (!live.current) return;
       attempts += 1;
       try {
-        const { companions: next } = await myAiApi.list();
+        const { companions: next, serverTime } = await myAiApi.list();
+        if (serverTime) setClock(serverClockFrom(serverTime));
         if (!live.current) return;
         setCompanions(next);
         if (!next.some(outstanding)) return;
@@ -343,7 +429,7 @@ export default function MyAiPage() {
 
       <div className="flex flex-col gap-5">
         {companions.map((companion) => (
-          <CompanionCard key={companion.id} companion={companion} />
+          <CompanionCard key={companion.id} companion={companion} clock={clock} />
         ))}
       </div>
 

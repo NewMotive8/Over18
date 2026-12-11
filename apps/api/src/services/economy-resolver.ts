@@ -8,6 +8,7 @@ import {
   economyPlanVersions,
   economyRulesetActionCosts,
   economyRulesetAllowances,
+  economyRulesetOffers,
   economyRulesetRewards,
   economyRulesets,
 } from '../db/schema.js';
@@ -536,6 +537,23 @@ export interface RulesetSnapshot {
   actionCosts: readonly ActionCostView[];
   allowances: ReadonlyMap<string, number>;
   rewards: readonly RewardView[];
+  /** The offers this version configures, by key. Empty is ordinary. */
+  offers: ReadonlyMap<string, OfferView>;
+}
+
+/**
+ * One offer's terms as published.
+ *
+ * `creditCost` of 0 is meaningful and must be read as a price, not as an
+ * absence: a promotional photograph at no charge is what most offers are.
+ */
+export interface OfferView {
+  offerKey: string;
+  enabled: boolean;
+  durationMinutes: number;
+  photoCount: number;
+  creditCost: number;
+  eligibility: string;
 }
 
 const rulesetColumns = {
@@ -550,7 +568,7 @@ async function snapshotFor(
   db: Reader,
   row: { id: string; version: number; status: string; effectiveFrom: string; publishedAt: string },
 ): Promise<RulesetSnapshot> {
-  const [costs, allowances, rewards] = await Promise.all([
+  const [costs, allowances, rewards, offers] = await Promise.all([
     db
       .select({
         actionType: economyRulesetActionCosts.actionType,
@@ -581,6 +599,18 @@ async function snapshotFor(
       .from(economyRulesetRewards)
       .where(eq(economyRulesetRewards.rulesetId, row.id))
       .orderBy(asc(economyRulesetRewards.rewardKey)),
+    db
+      .select({
+        offerKey: economyRulesetOffers.offerKey,
+        enabled: economyRulesetOffers.enabled,
+        durationMinutes: economyRulesetOffers.durationMinutes,
+        photoCount: economyRulesetOffers.photoCount,
+        creditCost: economyRulesetOffers.creditCost,
+        eligibility: economyRulesetOffers.eligibility,
+      })
+      .from(economyRulesetOffers)
+      .where(eq(economyRulesetOffers.rulesetId, row.id))
+      .orderBy(asc(economyRulesetOffers.offerKey)),
   ]);
   return {
     ref: { kind: 'ruleset', id: row.id, version: row.version },
@@ -590,6 +620,7 @@ async function snapshotFor(
     actionCosts: costs,
     allowances: new Map(allowances.map((a) => [a.key, a.value])),
     rewards,
+    offers: new Map(offers.map((o) => [o.offerKey, o])),
   };
 }
 
@@ -773,4 +804,24 @@ export function rewardFor(
   if (!reward) return { ok: false, reason: 'unknown_reward', ruleset: ruleset.ref };
   if (!reward.enabled) return { ok: false, reason: 'reward_disabled', ruleset: ruleset.ref };
   return { ok: true, reward, ruleset: ruleset.ref };
+}
+
+/**
+ * One offer's published terms, or why there are none.
+ *
+ * Told apart on purpose, exactly as `actionCostFor` separates an action nobody
+ * priced from one an operator switched off: "no such offer in this ruleset"
+ * and "the operator turned it off" are different facts, and someone asking why
+ * a countdown stopped appearing needs to know which one they are looking at.
+ *
+ * NO DEFAULT. An offer that cannot be read is not a small offer.
+ */
+export function offerFor(
+  ruleset: RulesetSnapshot,
+  offerKey: string,
+): { ok: true; offer: OfferView } | { ok: false; reason: 'unknown_offer' | 'offer_disabled' } {
+  const offer = ruleset.offers.get(offerKey);
+  if (!offer) return { ok: false, reason: 'unknown_offer' };
+  if (!offer.enabled) return { ok: false, reason: 'offer_disabled' };
+  return { ok: true, offer };
 }

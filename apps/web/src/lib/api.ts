@@ -139,9 +139,15 @@ export const charactersApi = {
  * the caller owns and nothing else.
  */
 export const myAiApi = {
-  /** Everything the signed-in user has created, newest first. */
-  list(): Promise<{ companions: MyAiCompanion[] }> {
-    return request<{ companions: MyAiCompanion[] }>('/api/my-ai');
+  /**
+   * Everything the signed-in user has created, newest first.
+   *
+   * `serverTime` comes back so a free-photo countdown can be measured against
+   * the clock that set its deadline rather than the device's own, which on a
+   * phone that has been asleep is routinely minutes out.
+   */
+  list(): Promise<{ companions: MyAiCompanion[]; serverTime?: string }> {
+    return request<{ companions: MyAiCompanion[]; serverTime?: string }>('/api/my-ai');
   },
   /**
    * Create one. Returns immediately with `status: 'generating'` — drawing her

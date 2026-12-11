@@ -207,6 +207,38 @@ describe('naming her is a step, not a row on the review', () => {
   });
 });
 
+describe('being short of Credits', () => {
+  /*
+   * The one refusal a customer can actually do something about. Before photos
+   * cost anything this state did not exist; now it does, and a bare sentence
+   * in a red box is a dead end. It carries a way to the store, and ONLY for
+   * this refusal -- "Get Credits" under "we could not delete that photo" would
+   * be nonsense.
+   */
+  const her = () => readFileSync(new URL('../pages/MyAiCompanionPage.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+
+  it('offers a way to the Credits store, and only for that refusal', () => {
+    const page = her();
+    expect(page).toContain("err.code === 'insufficient_credits'");
+    expect(page).toContain('{noticeNeedsCredits && (');
+    expect(page).toContain('to="/credits"');
+    expect(page).toContain('Get Credits');
+  });
+
+  it('never leaves the link on an unrelated message', () => {
+    /*
+     * Every place that puts a message in that box clears the flag first. A
+     * stale link would send someone to buy Credits because a delete failed.
+     */
+    const page = her();
+    const notices = [...page.matchAll(/setNotice\(/g)].length;
+    const clears = [...page.matchAll(/setNoticeNeedsCredits\(/g)].length;
+    expect(notices).toBeGreaterThan(0);
+    // One set per notice-raising path, plus the one that sets it true.
+    expect(clears).toBeGreaterThanOrEqual(4);
+  });
+});
+
 describe('deleting, which is permanent', () => {
   /*
    * Deleting moved OFF the feed card when the feed became full-bleed: a

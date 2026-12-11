@@ -47,19 +47,107 @@ export const ECONOMY_ACTION_CATALOGUE = {
    * operator sees when they add a cost.
    */
   text_message: { unit: 'per_action', durationTiers: 'forbidden' },
-} as const satisfies Record<string, { unit: 'per_action' | 'per_minute'; durationTiers: 'required' | 'forbidden' }>;
+
+  /**
+   * A wardrobe photograph of a companion the customer built in My AI.
+   *
+   * NOT the same thing as `image`, which prices a catalogue character's locked
+   * photo: a different provider, a different cost per render, and an operator
+   * must be able to move one without moving the other.
+   *
+   * Her first wardrobe photographs may be free for a while after she is made
+   * -- see the `welcome_wardrobe` OFFER, whose terms are captured onto her at
+   * creation. That offer is settled before this cost is ever consulted, so a
+   * companion carrying an offer still gets her free photo in an environment
+   * where nobody published a price, and only the paid ones are refused.
+   */
+  my_ai_photo: { unit: 'per_action', durationTiers: 'forbidden' },
+
+  /**
+   * Building a companion in My AI.
+   *
+   * The one action that may be ENABLED at zero Credits (`zeroCost`), because
+   * free creation is a decision somebody made rather than a price nobody set.
+   * An operator moving it to a real number is an ordinary edit; an operator
+   * seeing "0 Credits, enabled" is being told the truth.
+   */
+  my_ai_companion: { unit: 'per_action', durationTiers: 'forbidden', zeroCost: 'allowed' },
+} as const satisfies Record<
+  string,
+  {
+    unit: 'per_action' | 'per_minute';
+    durationTiers: 'required' | 'forbidden';
+    /**
+     * Whether this action may be priced at zero while still ENABLED.
+     *
+     * ── WHY THIS EXISTS, AGAINST THE RULE RIGHT BELOW IT ──────────────────
+     *
+     * The house rule is that a free action is disabled, not priced at 0, and
+     * for everything consumable that is the safer reading: a cost that has
+     * silently become 0 is indistinguishable from one nobody set, and the
+     * difference is a provider bill somebody pays.
+     *
+     * Creation is the case the rule gets wrong. "Free to make a companion"
+     * is a deliberate, enabled part of the product, not an absence of
+     * configuration, and expressing it by switching the action OFF makes the
+     * Admin screen say the opposite of what is true. So the exception is
+     * opt-in, per action, and visible here rather than hidden in a
+     * validator.
+     */
+    zeroCost?: 'allowed';
+  }
+>;
 export type EconomyActionType = keyof typeof ECONOMY_ACTION_CATALOGUE;
 export const ECONOMY_ACTION_TYPES = Object.keys(ECONOMY_ACTION_CATALOGUE) as EconomyActionType[];
 
-/** The allowances every published ruleset must define (PRD §8, §31). */
+/**
+ * THE ALLOWANCES A RULESET MAY DEFINE.
+ *
+ * Not all of them are compulsory -- see `ECONOMY_REQUIRED_ALLOWANCE_KEYS`.
+ * This is the permitted set, and it is also what the Admin screen offers.
+ */
 export const ECONOMY_ALLOWANCE_KEYS = [
   'free_first_conversation_messages',
   'free_daily_messages',
   'signup_grant_credits',
   'grace_period_days',
   'reward_monthly_cap_credits',
+  /**
+   * The most companions one account may hold. 0 means no limit.
+   *
+   * This is the brake on the free offer, not the price: creation is free, so
+   * without a cap the free photo is unbounded -- ten companions is ten free
+   * renders, each on top of the render that drew her.
+   */
+  'my_ai_max_companions',
 ] as const;
 export type EconomyAllowanceKey = (typeof ECONOMY_ALLOWANCE_KEYS)[number];
+
+/**
+ * The allowances every published ruleset must define (PRD §8, §31).
+ *
+ * ── WHY THIS IS A SUBSET AND NOT SIMPLY ALL OF THEM ─────────────────────────
+ *
+ * It used to be all of them, because at the time all of them gated something
+ * a customer could not do without. Adding a key to the full list now would
+ * make every existing DRAFT unpublishable until somebody filled the new field
+ * in -- including a draft that only moves the price of a credit pack, in an
+ * environment whose operators do not use the feature the key belongs to. One
+ * team's new setting would block another team's release.
+ *
+ * So a key is required here only when the product genuinely cannot run
+ * without a number for it. The My AI allowances are not in that class: an
+ * unconfigured free-photo window means no offer, and an unconfigured cap means
+ * no cap, both of which are safe, deliberate readings written down in
+ * `my-ai-economy.ts` rather than guesses.
+ */
+export const ECONOMY_REQUIRED_ALLOWANCE_KEYS = [
+  'free_first_conversation_messages',
+  'free_daily_messages',
+  'signup_grant_credits',
+  'grace_period_days',
+  'reward_monthly_cap_credits',
+] as const satisfies readonly EconomyAllowanceKey[];
 
 /* ------------------------------------------------------------------ *
  * Draft inputs (admin -> server)
@@ -110,10 +198,34 @@ export interface RewardInput {
   enabled: boolean;
 }
 
+/**
+ * One offer as the Admin screen submits it.
+ *
+ * `offerKey` is a plain string here, as every other input in this file is:
+ * validation belongs to the server, which is the only thing that can refuse.
+ */
+export interface OfferInput {
+  offerKey: string;
+  enabled: boolean;
+  durationMinutes: number;
+  photoCount: number;
+  creditCost: number;
+  eligibility: string;
+}
+
 export interface RulesetDraftInput {
   actionCosts: ActionCostInput[];
   allowances: Record<string, number>;
   rewards: RewardInput[];
+  /**
+   * OPTIONAL ON THE WAY IN, always present on the way out.
+   *
+   * An older Admin build, or a saved draft from before offers existed, submits
+   * a ruleset with no `offers` key at all. Treating that as "no offers" is
+   * right -- it is what the operator last saw -- while demanding the field
+   * would have made every open draft unsaveable the moment this shipped.
+   */
+  offers?: OfferInput[];
 }
 
 /* ------------------------------------------------------------------ *
@@ -149,7 +261,8 @@ export type AdminPlanVersion = EconomyVersionMeta &
     features: Record<string, unknown>;
   };
 export type AdminPackVersion = EconomyVersionMeta & PackDraftInput;
-export type AdminRulesetVersion = EconomyVersionMeta & RulesetDraftInput;
+export type AdminRulesetVersion = EconomyVersionMeta &
+  Omit<RulesetDraftInput, 'offers'> & { offers: OfferInput[] };
 
 export interface EconomyConfigurationView {
   /** The database instant the states were derived at. */
@@ -162,6 +275,8 @@ export interface EconomyConfigurationView {
     qualityTiers: readonly EconomyQualityTier[];
     actions: typeof ECONOMY_ACTION_CATALOGUE;
     allowances: readonly EconomyAllowanceKey[];
+    offers: typeof ECONOMY_OFFER_CATALOGUE;
+    offerEligibilities: readonly EconomyOfferEligibility[];
   };
 }
 
@@ -195,4 +310,134 @@ export interface EconomyPublishReview {
 
 export interface EconomyPublishResult {
   published: Array<{ kind: 'plan' | 'pack' | 'ruleset'; code: string | null; id: string; version: number; effectiveFrom: string }>;
+}
+
+/* ------------------------------------------------------------------ *
+ * Offers & promotions
+ * ------------------------------------------------------------------ */
+
+/**
+ * THE OFFERS A RULESET MAY DEFINE.
+ *
+ * ── WHY AN OFFER IS NOT AN ACTION COST, A REWARD OR AN ALLOWANCE ────────────
+ *
+ * It looks like all three and behaves like none of them. An action cost prices
+ * something a customer does, every time, for everyone. A reward pays Credits
+ * out. An allowance is a single number. An offer is a set of TERMS, granted to
+ * one customer at one moment, that must keep applying on its own terms after
+ * an operator has changed the configuration it came from.
+ *
+ * That last property is the whole reason offers live inside the ruleset rather
+ * than in a console of their own: a ruleset is already versioned, scheduled,
+ * reviewed as a diff and audited on publish. "What was on offer when she was
+ * made" is answerable because the version that said so is still there.
+ *
+ * KEPT DELIBERATELY SMALL. This is not a promotion engine: no stacking, no
+ * codes, no per-cohort targeting, no schedule of its own. One offer, five
+ * fields, extensible by adding a key here when a second offer is actually
+ * wanted.
+ */
+export const ECONOMY_OFFER_CATALOGUE = {
+  /**
+   * The welcome wardrobe offer: a new My AI companion's first photographs,
+   * free or discounted, for a while after she is successfully made.
+   *
+   * The clock starts at SUCCESSFUL creation, not at the attempt. A companion
+   * whose portrait failed has nothing to dress, and starting her window
+   * anyway would spend it while she was unusable.
+   */
+  welcome_wardrobe: {
+    grants: 'my_ai_photo',
+    label: 'Welcome wardrobe',
+    describes: "A new companion's first wardrobe photographs, for a limited time after she is made.",
+  },
+} as const satisfies Record<string, { grants: EconomyActionType; label: string; describes: string }>;
+
+export type EconomyOfferKey = keyof typeof ECONOMY_OFFER_CATALOGUE;
+export const ECONOMY_OFFER_KEYS = Object.keys(ECONOMY_OFFER_CATALOGUE) as EconomyOfferKey[];
+
+/**
+ * Who an offer is for.
+ *
+ * `premium` and `free` read the customer's subscription AT THE MOMENT OF THE
+ * GRANT, and never again: someone who cancels does not lose a window they were
+ * already given, and someone who subscribes later does not gain one.
+ */
+export const ECONOMY_OFFER_ELIGIBILITIES = ['all', 'premium', 'free'] as const;
+export type EconomyOfferEligibility = (typeof ECONOMY_OFFER_ELIGIBILITIES)[number];
+
+/** The units an operator may express a window in. Stored as minutes. */
+export const ECONOMY_OFFER_DURATION_UNITS = ['minutes', 'hours', 'days'] as const;
+export type EconomyOfferDurationUnit = (typeof ECONOMY_OFFER_DURATION_UNITS)[number];
+
+const MINUTES_IN: Record<EconomyOfferDurationUnit, number> = {
+  minutes: 1,
+  hours: 60,
+  days: 60 * 24,
+};
+
+/** A window in an operator's chosen unit, as the minutes it is stored in. */
+export function offerDurationToMinutes(value: number, unit: EconomyOfferDurationUnit): number {
+  return value * MINUTES_IN[unit];
+}
+
+/**
+ * Stored minutes, back in the largest unit that divides them exactly.
+ *
+ * So 1440 shows as "1 day" rather than "1440 minutes", and 90 stays "90
+ * minutes" rather than becoming a rounded "1 hour" that would quietly change
+ * the offer the next time somebody saved the screen.
+ */
+export function offerDurationFromMinutes(
+  minutes: number,
+): { value: number; unit: EconomyOfferDurationUnit } {
+  for (const unit of ['days', 'hours'] as const) {
+    if (minutes % MINUTES_IN[unit] === 0) return { value: minutes / MINUTES_IN[unit], unit };
+  }
+  return { value: minutes, unit: 'minutes' };
+}
+
+/** One offer's terms, as the Admin screen edits them and the server stores them. */
+export interface EconomyOfferView {
+  offerKey: EconomyOfferKey;
+  enabled: boolean;
+  /** How long the offer stays open, from the grant. Stored in minutes. */
+  durationMinutes: number;
+  /** How many promotional photographs it covers. */
+  photoCount: number;
+  /** What each one costs while the offer is open. ZERO IS MEANINGFUL HERE. */
+  creditCost: number;
+  eligibility: EconomyOfferEligibility;
+}
+
+/**
+ * The terms actually granted to one companion, captured at creation.
+ *
+ * A snapshot, not a reference. Once this is written an operator cannot reach
+ * it: shortening the window, dropping the count or raising the price changes
+ * what the NEXT companion gets and nothing about this one. That is the
+ * promise the Admin screen makes, and this type is where it is kept.
+ */
+export interface GrantedOffer {
+  offerKey: EconomyOfferKey;
+  /** The ruleset version these terms were read from, for audit. */
+  rulesetVersion: number;
+  expiresAt: string;
+  photosRemaining: number;
+  creditCost: number;
+}
+
+/**
+ * Whether an offer's terms are worth anything right now.
+ *
+ * Both conditions, because they fail for different reasons and both are
+ * ordinary: the window closes on its own, and the photographs run out.
+ */
+export function grantedOfferOpen(
+  granted: Pick<GrantedOffer, 'expiresAt' | 'photosRemaining'>,
+  nowMs: number,
+): boolean {
+  if (granted.photosRemaining <= 0) return false;
+  const ends = Date.parse(granted.expiresAt);
+  return Number.isFinite(ends) && ends > nowMs;
 }

@@ -365,6 +365,35 @@ export interface MyAiCompanion {
    * and her conversation, but can never be given another photograph.
    */
   canAddPhotos: boolean;
+  /**
+   * THE WELCOME OFFER SHE WAS GRANTED, or null when she has none.
+   *
+   * Null once it has run out or expired, and null for a companion who never
+   * had one — so "is there a countdown" is exactly `offer !== null`, and no
+   * client has to re-derive the rule.
+   *
+   * `expiresAt` IS AN INSTANT, NOT THE REMAINING SECONDS, because a duration
+   * is only true at the moment it is sent: it is wrong by the time it has been
+   * cached, restored from a background tab, or read on a second device. Pair
+   * it with `serverTime` from the same response to render a countdown that
+   * agrees across devices however far their own clocks have drifted.
+   */
+  offer: {
+    expiresAt: string;
+    /** How many promotional photographs are left on it. Always 1 or more here. */
+    photosRemaining: number;
+    /** What each costs while it runs. Zero is the usual value, not the only one. */
+    creditCost: number;
+  } | null;
+  /**
+   * What an ORDINARY photograph of her costs, or null when none can be sold.
+   *
+   * Sent so the wardrobe can name the price before the customer commits,
+   * rather than discovering it in a refusal. Null means this environment
+   * prices no wardrobe photograph, which the UI must show as unavailable
+   * rather than as free.
+   */
+  photoCredits: number | null;
   createdAt: string;
 }
 
@@ -658,4 +687,78 @@ export function myAiMessageProblem(body: unknown): string | null {
   const trimmed = body.trim();
   if (trimmed.length === 0 || trimmed.length > MY_AI_MESSAGE_MAX_LENGTH) return 'message';
   return null;
+}
+
+/* ------------------------------------------------------------------ *
+ * The free wardrobe photo, and the countdown that offers it
+ * ------------------------------------------------------------------ */
+
+/**
+ * A SERVER CLOCK, BORROWED.
+ *
+ * The offer's deadline is the server's instant, so the remaining time has to
+ * be measured against the server's clock too. A device whose clock is a
+ * minute fast would otherwise retire the countdown a minute early — and show
+ * a different number from the same account's other phone, which is precisely
+ * what "persists across devices" rules out.
+ *
+ * So the client keeps the OFFSET it observed when the list was fetched, and
+ * adds it to its own clock from then on. Its clock may be wrong; its sense of
+ * elapsed time is fine, which is all a countdown between two fetches needs.
+ */
+export interface ServerClock {
+  /** `Date.now()` minus the server's own time, in milliseconds. */
+  skewMs: number;
+}
+
+/** The offset to carry, from a response's `serverTime` and the moment it arrived. */
+export function serverClockFrom(serverTime: string, receivedAtMs: number = Date.now()): ServerClock {
+  const server = Date.parse(serverTime);
+  // An unparseable or absent `serverTime` must not stop a countdown: falling
+  // back to no correction is the behaviour of every client before this existed.
+  return { skewMs: Number.isFinite(server) ? receivedAtMs - server : 0 };
+}
+
+/** Milliseconds left before `expiresAt`, never negative. 0 means expired. */
+export function msUntil(expiresAt: string, clock: ServerClock, nowMs: number = Date.now()): number {
+  const deadline = Date.parse(expiresAt);
+  if (!Number.isFinite(deadline)) return 0;
+  return Math.max(0, deadline - (nowMs - clock.skewMs));
+}
+
+/**
+ * `HH:MM:SS`, which is what was asked for, and what a deadline deserves.
+ *
+ * Hours are NOT capped at 24: a window configured longer than a day must read
+ * as `36:00:00` rather than silently wrapping to `12:00:00` and promising
+ * half the time that remains. Seconds round UP, so a countdown shows `00:00:01`
+ * for the whole of its final second and reaches `00:00:00` only when the offer
+ * is genuinely over — a timer that sits on zero while still live invites the
+ * tap it then refuses.
+ */
+export function formatCountdown(ms: number): string {
+  const total = Math.ceil(Math.max(0, ms) / 1000);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+}
+
+/**
+ * Whether her welcome offer is still worth something.
+ *
+ * The server already withholds `offer` once it is spent or gone, so this is
+ * mostly the clock check — but it is the clock check the countdown and the
+ * button must share, or the button outlives the timer. The count is checked
+ * too, so a response that arrives while the last one is being rendered cannot
+ * show an offer of nothing.
+ */
+export function offerOpen(
+  companion: Pick<MyAiCompanion, 'offer'>,
+  clock: ServerClock,
+  nowMs: number = Date.now(),
+): boolean {
+  if (companion.offer === null || companion.offer.photosRemaining <= 0) return false;
+  return msUntil(companion.offer.expiresAt, clock, nowMs) > 0;
 }

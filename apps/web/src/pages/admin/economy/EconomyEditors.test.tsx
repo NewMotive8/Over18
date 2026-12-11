@@ -214,12 +214,12 @@ describe('the ruleset: action costs, allowances and rewards', () => {
     expect(rewards).toContain('placeholder="once"');
   });
 
-  it('with a draft open, says that saving saves all three parts', () => {
+  it('with a draft open, says that saving saves every part together', () => {
     const config = configurationView();
     config.rulesets = [...config.rulesets, { ...config.rulesets[0]!, id: 'ruleset-v2', version: 2, state: 'draft', effectiveFrom: null, publishedAt: null, publishedBy: null, publishReason: null }];
     const html = render(<RulesetScreen config={config} part="allowances" reload={noop} onNotice={() => {}} />);
     expect(html).toContain('Ruleset draft v2');
-    expect(html).toContain('Saves action costs, allowances and rewards together');
+    expect(html).toContain('Saves action costs, allowances, offers and rewards together');
   });
 });
 

@@ -428,6 +428,10 @@ export async function buildApp(env: Env, db: Db, options: BuildAppOptions = {}) 
     db,
     myAi: env.myAi,
     storageDir: env.media.storageDir,
+    // My AI prices its own two actions (a wardrobe photograph and, when an
+    // operator switches it on, building a companion) and reads the free-photo
+    // window from the same published ruleset as everything else.
+    commerce: env.commerce,
     // The SAME mind the catalogue's chat uses. A companion is a different
     // person, not a different model, and none of the behaviour tuning that
     // went into this provider is about who she is.

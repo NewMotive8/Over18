@@ -4,6 +4,9 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import {
   ECONOMY_ACTION_CATALOGUE,
   ECONOMY_ALLOWANCE_KEYS,
+  ECONOMY_REQUIRED_ALLOWANCE_KEYS,
+  ECONOMY_OFFER_CATALOGUE,
+  ECONOMY_OFFER_ELIGIBILITIES,
   ECONOMY_QUALITY_TIERS,
   PLAN_FEATURE_KEYS,
   type ActionCostInput,
@@ -17,6 +20,7 @@ import {
   type EconomyPublishReview,
   type EconomyVersionMeta,
   type EconomyVersionState,
+  type OfferInput,
   type PackDraftInput,
   type PlanDraftInput,
   type RewardInput,
@@ -30,6 +34,7 @@ import {
   economyPlanVersions,
   economyRulesetActionCosts,
   economyRulesetAllowances,
+  economyRulesetOffers,
   economyRulesetRewards,
   economyRulesets,
 } from '../db/schema.js';
@@ -196,7 +201,22 @@ export function validateRuleset(ruleset: RulesetDraftInput, forPublish: boolean)
     if (!(ECONOMY_QUALITY_TIERS as readonly string[]).includes(c.qualityTier)) {
       errors.push(`${at}.qualityTier must be one of ${ECONOMY_QUALITY_TIERS.join(', ')}.`);
     }
-    if (!int(c.creditCost, 1)) errors.push(`${at}.creditCost must be a positive whole number; a free action is disabled, not priced at 0.`);
+    /*
+     * Zero is refused for everything EXCEPT an action whose catalogue entry
+     * opts in. The guard is there because a cost that has silently become 0 is
+     * indistinguishable from one nobody set, and the difference is a provider
+     * bill somebody pays. Creation is the case it gets wrong: "free to make a
+     * companion" is a decision, and saying it by switching the action off
+     * makes this screen state the opposite of what is true.
+     */
+    const zeroOk = entry !== undefined && 'zeroCost' in entry && entry.zeroCost === 'allowed';
+    if (!int(c.creditCost, zeroOk ? 0 : 1)) {
+      errors.push(
+        zeroOk
+          ? `${at}.creditCost must be a whole number, 0 or more.`
+          : `${at}.creditCost must be a positive whole number; a free action is disabled, not priced at 0.`,
+      );
+    }
     if (typeof c.enabled !== 'boolean') errors.push(`${at}.enabled must be true or false.`);
     const key = costKey(c);
     if (seen.has(key)) errors.push(`${at} repeats the cost for ${key}.`);
@@ -216,9 +236,55 @@ export function validateRuleset(ruleset: RulesetDraftInput, forPublish: boolean)
     if (rewardKeys.has(r.rewardKey)) errors.push(`${at} repeats the reward ${r.rewardKey}.`);
     rewardKeys.add(r.rewardKey);
   });
+  /*
+   * ── OFFERS ────────────────────────────────────────────────────────────────
+   *
+   * Deliberately NOT required, at publish or otherwise: no offer configured is
+   * a perfectly ordinary state, and making it compulsory would block a draft
+   * that only moves a credit-pack price in an environment nobody runs
+   * promotions in.
+   */
+  const offerKeys = new Set<string>();
+  (ruleset.offers ?? []).forEach((o, i) => {
+    const at = `offers[${i}]`;
+    const entry = ECONOMY_OFFER_CATALOGUE[o.offerKey as keyof typeof ECONOMY_OFFER_CATALOGUE];
+    if (!entry) errors.push(`${at}.offerKey "${o.offerKey}" is not in the catalogue (${Object.keys(ECONOMY_OFFER_CATALOGUE).join(', ')}).`);
+    if (typeof o.enabled !== 'boolean') errors.push(`${at}.enabled must be true or false.`);
+    if (!int(o.durationMinutes, 1)) errors.push(`${at}.durationMinutes must be a positive whole number of minutes.`);
+    if (!int(o.photoCount, 1)) errors.push(`${at}.photoCount must be a positive whole number: an offer of no photos is an offer switched off.`);
+    // Zero IS the point here, unlike an action cost.
+    if (!int(o.creditCost, 0)) errors.push(`${at}.creditCost must be a whole number, 0 or more.`);
+    if (!(ECONOMY_OFFER_ELIGIBILITIES as readonly string[]).includes(o.eligibility)) {
+      errors.push(`${at}.eligibility must be one of ${ECONOMY_OFFER_ELIGIBILITIES.join(', ')}.`);
+    }
+    if (offerKeys.has(o.offerKey)) errors.push(`${at} repeats the offer ${o.offerKey}.`);
+    offerKeys.add(o.offerKey);
+  });
+
   if (forPublish) {
     if (!ruleset.actionCosts.some((c) => c.enabled)) errors.push('At least one action cost must be enabled before publishing.');
-    for (const key of ECONOMY_ALLOWANCE_KEYS) if (!(key in ruleset.allowances)) errors.push(`allowances.${key} must be set before publishing.`);
+    /*
+     * An enabled offer that pays for an action nobody prices is an offer of
+     * nothing: once it runs out the customer meets a refusal rather than a
+     * price. Caught at publish, where the whole ruleset is visible at once.
+     */
+    for (const o of ruleset.offers ?? []) {
+      if (!o.enabled) continue;
+      const entry = ECONOMY_OFFER_CATALOGUE[o.offerKey as keyof typeof ECONOMY_OFFER_CATALOGUE];
+      if (!entry) continue;
+      const priced = ruleset.actionCosts.some((c) => c.actionType === entry.grants && c.enabled);
+      if (!priced) {
+        errors.push(
+          `offers.${o.offerKey} is enabled but ${entry.grants} has no enabled action cost: once the offer runs out there is no price to charge.`,
+        );
+      }
+    }
+    /*
+     * The REQUIRED subset, not the whole catalogue. An allowance the product
+     * can run without -- one whose absence has a written, safe reading -- must
+     * not make an unrelated draft unpublishable.
+     */
+    for (const key of ECONOMY_REQUIRED_ALLOWANCE_KEYS) if (!(key in ruleset.allowances)) errors.push(`allowances.${key} must be set before publishing.`);
   }
   return errors;
 }
@@ -339,9 +405,9 @@ function groupBy<T, K>(rows: T[], key: (row: T) => K): Map<K, T[]> {
   return map;
 }
 
-async function rulesetChildren(reader: Reader, rulesetIds: string[]): Promise<Map<string, RulesetDraftInput>> {
+async function rulesetChildren(reader: Reader, rulesetIds: string[]): Promise<Map<string, Required<RulesetDraftInput>>> {
   if (rulesetIds.length === 0) return new Map();
-  const [costs, allowances, rewards] = await Promise.all([
+  const [costs, allowances, rewards, offers] = await Promise.all([
     reader
       .select({
         rulesetId: economyRulesetActionCosts.rulesetId,
@@ -371,12 +437,26 @@ async function rulesetChildren(reader: Reader, rulesetIds: string[]): Promise<Ma
       .from(economyRulesetRewards)
       .where(inArray(economyRulesetRewards.rulesetId, rulesetIds))
       .orderBy(asc(economyRulesetRewards.rewardKey)),
+    reader
+      .select({
+        rulesetId: economyRulesetOffers.rulesetId,
+        offerKey: economyRulesetOffers.offerKey,
+        enabled: economyRulesetOffers.enabled,
+        durationMinutes: economyRulesetOffers.durationMinutes,
+        photoCount: economyRulesetOffers.photoCount,
+        creditCost: economyRulesetOffers.creditCost,
+        eligibility: economyRulesetOffers.eligibility,
+      })
+      .from(economyRulesetOffers)
+      .where(inArray(economyRulesetOffers.rulesetId, rulesetIds))
+      .orderBy(asc(economyRulesetOffers.offerKey)),
   ]);
-  const out = new Map<string, RulesetDraftInput>();
-  for (const id of rulesetIds) out.set(id, { actionCosts: [], allowances: {}, rewards: [] });
+  const out = new Map<string, Required<RulesetDraftInput>>();
+  for (const id of rulesetIds) out.set(id, { actionCosts: [], allowances: {}, rewards: [], offers: [] });
   for (const { rulesetId, ...c } of costs) out.get(rulesetId)!.actionCosts.push(c);
   for (const a of allowances) out.get(a.rulesetId)!.allowances[a.key] = a.value;
   for (const { rulesetId, ...r } of rewards) out.get(rulesetId)!.rewards.push(r);
+  for (const { rulesetId, ...o } of offers) out.get(rulesetId)!.offers.push(o);
   return out;
 }
 
@@ -412,6 +492,8 @@ export async function readEconomyConfiguration(db: Reader): Promise<EconomyConfi
       qualityTiers: ECONOMY_QUALITY_TIERS,
       actions: ECONOMY_ACTION_CATALOGUE,
       allowances: ECONOMY_ALLOWANCE_KEYS,
+      offers: ECONOMY_OFFER_CATALOGUE,
+      offerEligibilities: ECONOMY_OFFER_ELIGIBILITIES,
     },
   };
 }
@@ -455,6 +537,21 @@ const rulesetFields = (r: RulesetDraftInput): RulesetDraftInput => ({
   rewards: [...r.rewards]
     .map((w) => ({ rewardKey: w.rewardKey, credits: w.credits, perUserCap: w.perUserCap, enabled: w.enabled }))
     .sort((a, b) => a.rewardKey.localeCompare(b.rewardKey)),
+  /*
+   * Picked field by field like its siblings, and sorted, so that the audit
+   * `before`/`after` and the publish diff compare two rulesets by value
+   * rather than by the order a client happened to send them in.
+   */
+  offers: [...(r.offers ?? [])]
+    .map((o) => ({
+      offerKey: o.offerKey,
+      enabled: o.enabled,
+      durationMinutes: o.durationMinutes,
+      photoCount: o.photoCount,
+      creditCost: o.creditCost,
+      eligibility: o.eligibility,
+    }))
+    .sort((a, b) => a.offerKey.localeCompare(b.offerKey)),
 });
 
 function invalid(errors: string[]): never {
@@ -711,6 +808,7 @@ export async function saveRulesetDraft(db: Db, input: RulesetDraftInput, ctx: Ec
           tx.delete(economyRulesetActionCosts).where(eq(economyRulesetActionCosts.rulesetId, id)),
           tx.delete(economyRulesetAllowances).where(eq(economyRulesetAllowances.rulesetId, id)),
           tx.delete(economyRulesetRewards).where(eq(economyRulesetRewards.rulesetId, id)),
+          tx.delete(economyRulesetOffers).where(eq(economyRulesetOffers.rulesetId, id)),
         ]);
         // Touches the row, so its updated_at (stamped by the trigger) moves with its contents.
         await tx.update(economyRulesets).set({ effectiveFrom: null }).where(eq(economyRulesets.id, id));
@@ -722,6 +820,13 @@ export async function saveRulesetDraft(db: Db, input: RulesetDraftInput, ctx: Ec
       const allowances = Object.entries(fields.allowances);
       if (allowances.length > 0) await tx.insert(economyRulesetAllowances).values(allowances.map(([key, value]) => ({ rulesetId: id, key, value })));
       if (fields.rewards.length > 0) await tx.insert(economyRulesetRewards).values(fields.rewards.map((r) => ({ rulesetId: id, ...r })));
+      /*
+       * `?? []` and not a required field: a draft saved before offers existed,
+       * or submitted by an older Admin build, carries no `offers` key. That
+       * means "no offers", which is what its operator last saw.
+       */
+      const offers = fields.offers ?? [];
+      if (offers.length > 0) await tx.insert(economyRulesetOffers).values(offers.map((o) => ({ rulesetId: id, ...o })));
       await recordAudit(tx, {
         actor: ctx.actor,
         action: 'economy.ruleset.draft.save',
@@ -839,8 +944,22 @@ function rulesetChanges(before: RulesetDraftInput | null, after: RulesetDraftInp
     new Map<string, unknown>(rows.map((c) => [costKey(c), { unit: c.unit, creditCost: c.creditCost, enabled: c.enabled }]));
   const rewards = (rows: RewardInput[]) =>
     new Map<string, unknown>(rows.map((r) => [r.rewardKey, { credits: r.credits, perUserCap: r.perUserCap, enabled: r.enabled }]));
+  /*
+   * Offers belong in the diff like everything else. An offer edit is the one
+   * change on this screen that CANNOT be undone for anybody who already has
+   * the grant -- the terms were copied onto her character when she was made.
+   * Publishing it unseen is therefore the worst of the four to get wrong.
+   */
+  const offers = (rows: OfferInput[]) =>
+    new Map<string, unknown>(
+      rows.map((o) => [
+        o.offerKey,
+        { enabled: o.enabled, durationMinutes: o.durationMinutes, photoCount: o.photoCount, creditCost: o.creditCost, eligibility: o.eligibility },
+      ]),
+    );
   compare('actionCosts', costs(before?.actionCosts ?? []), costs(after.actionCosts));
   compare('allowances', new Map(Object.entries(before?.allowances ?? {})), new Map(Object.entries(after.allowances)));
+  compare('offers', offers(before?.offers ?? []), offers(after.offers ?? []));
   compare('rewards', rewards(before?.rewards ?? []), rewards(after.rewards));
   return changes;
 }
@@ -887,6 +1006,18 @@ async function assess(reader: Reader, drafts: DraftSet): Promise<Omit<EconomyPub
       ? rulesetFields({
           actionCosts: [...liveRuleset.value.actionCosts],
           allowances: Object.fromEntries(liveRuleset.value.allowances),
+          /*
+           * The live offers too, or the diff reports every offer as newly
+           * added and an operator cannot see what the old terms were.
+           */
+          offers: [...liveRuleset.value.offers.values()].map((o) => ({
+            offerKey: o.offerKey,
+            enabled: o.enabled,
+            durationMinutes: o.durationMinutes,
+            photoCount: o.photoCount,
+            creditCost: o.creditCost,
+            eligibility: o.eligibility,
+          })),
           rewards: [...liveRuleset.value.rewards],
         })
       : null;

@@ -20,6 +20,7 @@ import {
   draftsChanged,
   emptyPackForm,
   emptyPlanForm,
+  defaultOfferRow,
   emptyRulesetForm,
   featureLabel,
   hasDurationTiers,
@@ -304,6 +305,73 @@ describe('the ruleset form', () => {
       actionCosts: [],
       allowances: Object.fromEntries(testCatalogue.allowances.map((k) => [k, ''])),
       rewards: [],
+      offers: Object.keys(testCatalogue.offers).map(defaultOfferRow),
+    });
+  });
+
+  it('starts every offer switched off, with the agreed terms already filled in', () => {
+    /*
+     * An operator who wants the welcome offer ticks one box; an operator who
+     * does not is left with an offer that grants nothing. Neither has to
+     * remember what 24 hours and one photograph were meant to be.
+     */
+    expect(defaultOfferRow('welcome_wardrobe')).toEqual({
+      offerKey: 'welcome_wardrobe',
+      enabled: false,
+      durationValue: '24',
+      durationUnit: 'hours',
+      photoCount: '1',
+      creditCost: '0',
+      eligibility: 'all',
+    });
+  });
+
+  it('leaves a switched-off offer out of the draft entirely', () => {
+    // Not an offer with a false in it: the absence of an offer. Otherwise
+    // every published ruleset carries a disabled row forever.
+    const form = emptyRulesetForm(testCatalogue);
+    const built = rulesetDraftFromForm(
+      { ...form, actionCosts: [{ ...newActionCostRow(testCatalogue), creditCost: '1' }] },
+      testCatalogue,
+    );
+    expect(built.ok && built.body.offers).toEqual([]);
+  });
+
+  it('stores an offer in minutes, whatever unit it was typed in', () => {
+    const form = emptyRulesetForm(testCatalogue);
+    const built = rulesetDraftFromForm(
+      {
+        ...form,
+        actionCosts: [{ ...newActionCostRow(testCatalogue), creditCost: '1' }],
+        offers: [{ ...defaultOfferRow('welcome_wardrobe'), enabled: true, durationValue: '2', durationUnit: 'days' }],
+      },
+      testCatalogue,
+    );
+    expect(built.ok && built.body.offers?.[0]).toEqual({
+      offerKey: 'welcome_wardrobe',
+      enabled: true,
+      durationMinutes: 2880,
+      photoCount: 1,
+      creditCost: 0,
+      eligibility: 'all',
+    });
+  });
+
+  it('refuses a blank promotional price rather than treating it as free', () => {
+    // A price nobody typed must not become zero by default: the operator
+    // states it, because zero is a decision here and not an absence.
+    const form = emptyRulesetForm(testCatalogue);
+    const built = rulesetDraftFromForm(
+      {
+        ...form,
+        actionCosts: [{ ...newActionCostRow(testCatalogue), creditCost: '1' }],
+        offers: [{ ...defaultOfferRow('welcome_wardrobe'), enabled: true, creditCost: '' }],
+      },
+      testCatalogue,
+    );
+    expect(built).toEqual({
+      ok: false,
+      errors: ['Offer welcome_wardrobe: price per photo is required.'],
     });
   });
 
@@ -314,7 +382,7 @@ describe('the ruleset form', () => {
     expect(form.allowances.grace_period_days).toBe('');
     expect(rulesetDraftFromForm(form, testCatalogue)).toEqual({
       ok: true,
-      body: { actionCosts: active.actionCosts, allowances: { free_daily_messages: 4 }, rewards: active.rewards },
+      body: { actionCosts: active.actionCosts, allowances: { free_daily_messages: 4 }, rewards: active.rewards, offers: [] },
     });
   });
 

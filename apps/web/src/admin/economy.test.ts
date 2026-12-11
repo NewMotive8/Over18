@@ -28,7 +28,7 @@ const form = (over: Partial<typeof EMPTY_PREVIEW_FORM> = {}) => ({ ...EMPTY_PREV
 
 describe('economy sections', () => {
   it('has a screen for the preview and every configuration area, each at its own path', () => {
-    expect(ECONOMY_SECTIONS.map((s) => s.key)).toEqual(['preview', 'plans', 'packs', 'action-costs', 'allowances', 'rewards', 'versions']);
+    expect(ECONOMY_SECTIONS.map((s) => s.key)).toEqual(['preview', 'plans', 'packs', 'action-costs', 'allowances', 'offers', 'rewards', 'versions']);
     expect(new Set(ECONOMY_SECTIONS.map((s) => s.path)).size).toBe(ECONOMY_SECTIONS.length);
     expect(JSON.stringify(ECONOMY_SECTIONS)).not.toMatch(/Backend support pending|not built yet/i);
   });

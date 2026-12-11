@@ -47,6 +47,17 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+/**
+ * A source file, with line endings normalised to LF.
+ *
+ * These tests match multi-line snippets, and git checks this repository out
+ * with CRLF on Windows and LF elsewhere. Without this a test passes on CI and
+ * fails on a developer's machine for a reason that has nothing to do with the
+ * code -- which is how a source-text assertion earns its reputation.
+ */
+const readSource = (relative: string) =>
+  readFileSync(fileURLToPath(new URL(relative, import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
+
 describe('a 404 just after she is drawn means “not uploaded yet”', () => {
   it('asks again, and keeps the picture when it appears', async () => {
     fetchMock.mockResolvedValueOnce(notOk(404)).mockResolvedValueOnce(ok());
@@ -135,10 +146,7 @@ describe('when she counts as drawn', () => {
    * live creation failed 1.3 seconds in by trusting the 202 alone.
    */
   it('waits for a drawn status before fetching the image the 202 named', () => {
-    const source = readFileSync(
-      fileURLToPath(new URL('../services/my-ai/my-ai-service.ts', import.meta.url)),
-      'utf8',
-    );
+    const source = readSource('../services/my-ai/my-ai-service.ts');
     expect(source).toContain('while (!isRendered(status) && now() < deadline)');
     expect(source).toContain('if (!isRendered(status)) {');
 
@@ -161,10 +169,7 @@ describe('when she counts as drawn', () => {
    * and her owner is asked what to dress her in afterwards.
    */
   it('shows the reference render and commissions no photograph of its own', () => {
-    const source = readFileSync(
-      fileURLToPath(new URL('../services/my-ai/my-ai-service.ts', import.meta.url)),
-      'utf8',
-    );
+    const source = readSource('../services/my-ai/my-ai-service.ts');
 
     // Her portrait is the reference image, downloaded into our own volume
     // because the provider's URL is presigned and expires.
@@ -186,10 +191,7 @@ describe('when she counts as drawn', () => {
    * `ready` happens with her picture, before the save.
    */
   it('marks her ready with her picture, before the save that follows', () => {
-    const source = readFileSync(
-      fileURLToPath(new URL('../services/my-ai/my-ai-service.ts', import.meta.url)),
-      'utf8',
-    );
+    const source = readSource('../services/my-ai/my-ai-service.ts');
 
     const flip = source.indexOf("status: 'ready',");
     const save = source.indexOf('const characterId = await awaitSavedId(');
@@ -212,10 +214,7 @@ describe('when she counts as drawn', () => {
      * never be given another photograph. That is reported by `canAddPhotos`
      * rather than written anywhere: the absence of the id IS the fact.
      */
-    const source = readFileSync(
-      fileURLToPath(new URL('../services/my-ai/my-ai-service.ts', import.meta.url)),
-      'utf8',
-    );
+    const source = readSource('../services/my-ai/my-ai-service.ts');
     expect(source).toContain('let isUsable = false;');
     expect(source).toContain('isUsable = true;');
     expect(source).toContain('if (isUsable) return;');
@@ -269,10 +268,7 @@ describe('the provider id that makes a second photograph possible', () => {
   });
 
   it('is stored on the companion once the save lands', () => {
-    const source = readFileSync(
-      fileURLToPath(new URL('../services/my-ai/my-ai-service.ts', import.meta.url)),
-      'utf8',
-    );
+    const source = readSource('../services/my-ai/my-ai-service.ts');
     expect(source).toContain('await saveCharacter(env, started.characterGuid);');
     expect(source).toContain('const characterId = await awaitSavedId(deps, started.characterGuid);');
     expect(source).toContain('.set({ providerCharacterId: characterId, updatedAt: new Date() })');

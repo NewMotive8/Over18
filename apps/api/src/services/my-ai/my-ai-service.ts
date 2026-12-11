@@ -2,8 +2,9 @@ import { and, desc, eq } from 'drizzle-orm';
 import type { MyAiCompanion, MyAiDraft } from '@over18/shared';
 import type { Db } from '../../db/client.js';
 import { userCompanions, type UserCompanionRow } from '../../db/schema.js';
-import type { MyAiEnv } from '../../env.js';
+import type { CommerceEnv, MyAiEnv } from '../../env.js';
 import { downloadImage, removeImage } from './media.js';
+import { grantFrom, offerEligible, readMyAiEconomy } from './my-ai-economy.js';
 import { photoPathsFor } from './my-ai-photos.js';
 import { toOhPayload, type OhCharacterPayload } from './oh-mapping.js';
 import {
@@ -47,7 +48,18 @@ export const RENDERED_STATUSES: readonly OhStatus[] = ['ready', 'saving', 'saved
 export const isRendered = (status: OhStatus): boolean => RENDERED_STATUSES.includes(status);
 
 
-export function toWire(row: UserCompanionRow): MyAiCompanion {
+/**
+ * Her row as a client sees it.
+ *
+ * `now` is passed in rather than read here so that one response cannot judge
+ * two companions against two different instants — and so a test can place
+ * itself either side of an expiry without waiting for it.
+ */
+export function toWire(
+  row: UserCompanionRow,
+  now: Date = new Date(),
+  photoCredits: number | null = null,
+): MyAiCompanion {
   return {
     id: row.id,
     name: row.name,
@@ -77,6 +89,41 @@ export function toWire(row: UserCompanionRow): MyAiCompanion {
      * "dress her up" prompt offers a button certain to fail.
      */
     canAddPhotos: row.providerCharacterId !== null,
+    /*
+     * ── HER WELCOME OFFER, IF IT IS STILL WORTH SOMETHING ───────────────────
+     *
+     * Withheld the moment it runs out or expires, so the client's only rule is
+     * "an offer means a countdown". The checks are done against `now` rather
+     * than left to the browser because this value decides whether a button
+     * appears that charges a promotional price: a device with a slow clock
+     * must not be able to show it for an extra hour.
+     *
+     * A claim that is later handed back (a render that failed) puts one back
+     * on the count without moving the expiry, so the offer simply reappears
+     * here with less time on it — which is the promise that a failure costs
+     * nothing and earns nothing.
+     *
+     * The PRICE comes from her own row too. An operator who raises the
+     * promotional price tomorrow has not raised it for her.
+     */
+    offer:
+      row.offerExpiresAt !== null &&
+      row.offerPhotosRemaining !== null &&
+      row.offerCreditCost !== null &&
+      row.offerPhotosRemaining > 0 &&
+      row.offerExpiresAt.getTime() > now.getTime()
+        ? {
+            expiresAt: row.offerExpiresAt.toISOString(),
+            photosRemaining: row.offerPhotosRemaining,
+            creditCost: row.offerCreditCost,
+          }
+        : null,
+    /*
+     * Filled in by the caller, which is the only place that has read the live
+     * ruleset. Null here so a companion built outside a request -- in a test,
+     * or by the generator -- never claims a price it did not look up.
+     */
+    photoCredits: photoCredits,
     createdAt: row.createdAt.toISOString(),
   };
 }
@@ -181,6 +228,13 @@ export async function deleteCompanion(
 interface GenerationDeps {
   db: Db;
   env: MyAiEnv;
+  /**
+   * Needed only to read the free-photo window when she becomes usable. The
+   * generation itself charges nothing: creation is settled in the route,
+   * before any provider work, so a render that fails cannot have taken money
+   * for a companion who never arrived.
+   */
+  commerce: Pick<CommerceEnv, 'enabled'>;
   /** MEDIA_STORAGE_DIR. Her portrait lands under `<dir>/my-ai/`. */
   storageDir: string;
   log: { info: (o: object, m: string) => void; warn: (o: object, m: string) => void; error: (o: object, m: string) => void };
@@ -349,12 +403,40 @@ export async function runGeneration(deps: GenerationDeps, companionId: string): 
       log.warn({ companionId }, 'my-ai: the provider named no reference image');
     }
 
+    /*
+     * ── HER FREE WARDROBE PHOTO STARTS COUNTING FROM HERE ───────────────────
+     *
+     * From THIS instant, not from the moment the row was inserted: the offer
+     * was specified as running from successful creation, and a window that
+     * opened when the request arrived would quietly spend its first twenty
+     * seconds on a companion who did not exist yet. On a slow provider day
+     * that is a measurable slice of the offer.
+     *
+     * Written in the same statement that makes her usable, so there is no
+     * instant where she is on the list without the offer she is owed. All five
+     * columns together or none at all, which the row's own check constraint
+     * enforces: no offer is read as no offer rather than guessed at -- see
+     * `my-ai-economy.ts`.
+     *
+     * CAPTURED, NOT REFERENCED. The terms are copied onto her here, so an
+     * operator editing the offer afterwards changes what the next companion
+     * gets and nothing about her.
+     */
+    const economy = await readMyAiEconomy(db, deps.commerce);
+    const eligible =
+      economy.welcome.ok && (await offerEligible(db, row.userId, economy.welcome.terms.eligibility));
+    const grant = eligible ? grantFrom(economy, new Date()) : null;
     const [usable] = await db
       .update(userCompanions)
       .set({
         status: 'ready',
         imagePath,
         portraitStatus: imagePath ? ('ready' as const) : ('failed' as const),
+        offerKey: grant?.offerKey ?? null,
+        offerRulesetVersion: grant?.rulesetVersion ?? null,
+        offerExpiresAt: grant?.expiresAt ?? null,
+        offerPhotosRemaining: grant?.photosRemaining ?? null,
+        offerCreditCost: grant?.creditCost ?? null,
         errorMessage: null,
         updatedAt: new Date(),
       })

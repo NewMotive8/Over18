@@ -131,8 +131,25 @@ export const testCatalogue: EconomyConfigurationView['catalogue'] = {
     voice_call: { unit: 'per_minute', durationTiers: 'forbidden' },
     video: { unit: 'per_action', durationTiers: 'required' },
     text_message: { unit: 'per_action', durationTiers: 'forbidden' },
+    my_ai_photo: { unit: 'per_action', durationTiers: 'forbidden' },
+    my_ai_companion: { unit: 'per_action', durationTiers: 'forbidden', zeroCost: 'allowed' },
   },
-  allowances: ['free_first_conversation_messages', 'free_daily_messages', 'signup_grant_credits', 'grace_period_days', 'reward_monthly_cap_credits'],
+  allowances: [
+    'free_first_conversation_messages',
+    'free_daily_messages',
+    'signup_grant_credits',
+    'grace_period_days',
+    'reward_monthly_cap_credits',
+    'my_ai_max_companions',
+  ],
+  offers: {
+    welcome_wardrobe: {
+      grants: 'my_ai_photo',
+      label: 'Welcome wardrobe',
+      describes: "A new companion's first wardrobe photographs, for a limited time after she is made.",
+    },
+  },
+  offerEligibilities: ['all', 'premium', 'free'],
 };
 
 const testFeatures = { unlimited_text: true, full_character_access: true, advanced_media_access: false, voice_access: false };
@@ -168,6 +185,7 @@ export function configurationView(over: Partial<EconomyConfigurationView> = {}):
         ],
         allowances: { free_daily_messages: 4 },
         rewards: [{ rewardKey: 'test_referral', credits: 3, perUserCap: null, enabled: true }],
+        offers: [],
       },
     ],
     catalogue: testCatalogue,

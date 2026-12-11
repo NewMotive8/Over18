@@ -2295,7 +2295,18 @@ export const economyRulesetActionCosts = pgTable(
     ),
     check('economy_ruleset_action_costs_action_key', sql`${t.actionType} ~ ${CODE_PATTERN}`),
     check('economy_ruleset_action_costs_tier_key', sql`${t.qualityTier} ~ ${CODE_PATTERN}`),
-    check('economy_ruleset_action_costs_cost_positive', sql`${t.creditCost} > 0`),
+    /*
+     * ZERO OR MORE, not strictly positive.
+     *
+     * The rule that a free action is disabled rather than priced at zero is a
+     * PRODUCT rule, and it has an exception: `my_ai_companion` may be enabled
+     * at zero, so that free creation is a price an operator can see rather
+     * than an action that looks switched off. Which actions may do that is in
+     * the shared catalogue, which this table cannot read -- so the guard lives
+     * in `economy-admin-service`, where the catalogue is in scope, and the
+     * database enforces only what is true of every row: never negative.
+     */
+    check('economy_ruleset_action_costs_cost_positive', sql`${t.creditCost} >= 0`),
     check(
       'economy_ruleset_action_costs_duration',
       sql`${t.maxDurationSeconds} IS NULL OR ${t.maxDurationSeconds} > 0`,
@@ -2358,6 +2369,49 @@ export const economyRulesetRewards = pgTable(
     check(
       'economy_ruleset_rewards_cap',
       sql`${t.perUserCap} IS NULL OR ${t.perUserCap} > 0`,
+    ),
+  ],
+);
+
+/**
+ * economy_ruleset_offers -- offers & promotions, as part of the one ruleset.
+ *
+ * ── WHY IT IS PART OF THE RULESET AND NOT A CONSOLE OF ITS OWN ──────────────
+ *
+ * The product promise is that changing an offer must not change an offer
+ * already granted. A ruleset is already versioned, scheduled, diffed on
+ * review and audited on publish, so "what was on offer when she was made" has
+ * an answer that still exists. A separate store would have needed all of that
+ * built again -- which is the promotion engine this is deliberately not.
+ *
+ * `credit_cost` MAY BE ZERO, unlike an action cost. There, a 0 is
+ * indistinguishable from a price nobody set, and the difference is a provider
+ * bill; here, a promotional photograph at no charge is the entire point.
+ */
+export const economyRulesetOffers = pgTable(
+  'economy_ruleset_offers',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    rulesetId: uuid('ruleset_id')
+      .notNull()
+      .references(() => economyRulesets.id, { onDelete: 'cascade' }),
+    offerKey: text('offer_key').notNull(),
+    enabled: boolean('enabled').notNull().default(true),
+    /** Stored in minutes whatever unit the operator typed. */
+    durationMinutes: integer('duration_minutes').notNull(),
+    photoCount: integer('photo_count').notNull(),
+    creditCost: integer('credit_cost').notNull(),
+    eligibility: text('eligibility').notNull().default('all'),
+  },
+  (t) => [
+    uniqueIndex('economy_ruleset_offers_key_idx').on(t.rulesetId, t.offerKey),
+    check('economy_ruleset_offers_key_format', sql`${t.offerKey} ~ ${CODE_PATTERN}`),
+    check('economy_ruleset_offers_duration', sql`${t.durationMinutes} > 0`),
+    check('economy_ruleset_offers_photo_count', sql`${t.photoCount} > 0`),
+    check('economy_ruleset_offers_credit_cost', sql`${t.creditCost} >= 0`),
+    check(
+      'economy_ruleset_offers_eligibility',
+      sql`${t.eligibility} IN ('all', 'premium', 'free')`,
     ),
   ],
 );
@@ -3654,12 +3708,64 @@ export const userCompanions = pgTable(
     /** Why it failed, for the owner. Provider text is never echoed verbatim. */
     errorMessage: text('error_message'),
 
+    /*
+     * ── THE OFFER SHE WAS ACTUALLY GRANTED ──────────────────────────────────
+     *
+     * A snapshot of the terms, copied from the ruleset at the moment she was
+     * successfully made -- not a reference to them. An operator shortening the
+     * window, dropping the count or raising the price changes what the next
+     * companion gets and nothing about her. That is the promise the Admin
+     * screen makes, and these columns are where it is kept.
+     *
+     * All five together or all five NULL, enforced by a check constraint:
+     * half a set of terms is a bug, not a smaller offer. NULL is no offer,
+     * which is what every companion made before this existed carries -- the
+     * welcome offer is never granted retroactively.
+     *
+     * `offerExpiresAt` is an INSTANT and not a duration, so that changing the
+     * configured length cannot reach back and shorten a window somebody is
+     * already watching count down. The client renders its countdown from it
+     * rather than from a clock of its own, which is what makes the same
+     * remaining time appear on two devices.
+     */
+    offerKey: text('offer_key'),
+    /** The ruleset version the terms were read from, so the grant is auditable. */
+    offerRulesetVersion: integer('offer_ruleset_version'),
+    offerExpiresAt: timestamp('offer_expires_at', { withTimezone: true }),
+    /**
+     * How many promotional photographs are left.
+     *
+     * Decremented at ACCEPTANCE, not at completion: a render accepted a second
+     * before expiry stays promotional even though it lands the better part of
+     * a minute after it. Put back if that render fails, WITHOUT moving
+     * `offerExpiresAt` -- a failure costs the customer nothing and earns them
+     * no extra time either.
+     */
+    offerPhotosRemaining: integer('offer_photos_remaining'),
+    offerCreditCost: integer('offer_credit_cost'),
+
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
     // Every read is "this user's companions, newest first".
     index('user_companions_user_created_idx').on(t.userId, t.createdAt),
+    // "Whose offer is still open" -- run by the My AI list on every load.
+    index('user_companions_offer_open_idx')
+      .on(t.userId, t.offerExpiresAt)
+      .where(sql`offer_photos_remaining > 0`),
+    check(
+      'user_companions_offer_whole',
+      sql`(${t.offerKey} IS NULL AND ${t.offerRulesetVersion} IS NULL AND ${t.offerExpiresAt} IS NULL AND ${t.offerPhotosRemaining} IS NULL AND ${t.offerCreditCost} IS NULL) OR (${t.offerKey} IS NOT NULL AND ${t.offerRulesetVersion} IS NOT NULL AND ${t.offerExpiresAt} IS NOT NULL AND ${t.offerPhotosRemaining} IS NOT NULL AND ${t.offerCreditCost} IS NOT NULL)`,
+    ),
+    check(
+      'user_companions_offer_photos_remaining',
+      sql`${t.offerPhotosRemaining} IS NULL OR ${t.offerPhotosRemaining} >= 0`,
+    ),
+    check(
+      'user_companions_offer_credit_cost',
+      sql`${t.offerCreditCost} IS NULL OR ${t.offerCreditCost} >= 0`,
+    ),
     /*
      * 21, not 18. The platform's floor is 18, but the provider that renders
      * her refuses anything under 21 server-side — so a row below it could
@@ -3720,6 +3826,24 @@ export const userCompanionPhotos = pgTable(
      * reciting the sentence that was composed from it.
      */
     outfit: text('outfit'),
+
+    /**
+     * Whether this photograph spent her one free wardrobe photo.
+     *
+     * Kept so the entitlement can be given BACK when a render fails. The
+     * failure arrives about a minute after the request that claimed it has
+     * ended, so the claim must be recoverable from the photo itself. Credits
+     * are released by the paid-action framework; this is the same promise for
+     * the thing that framework cannot see.
+     */
+    /**
+     * Taken against the granted offer rather than bought.
+     *
+     * Read at SETTLEMENT, about a minute after the request that started the
+     * render is gone: a failure has to give back whichever kind of payment
+     * this photograph consumed.
+     */
+    offerClaim: boolean('offer_claim').notNull().default(false),
 
     status: userCompanionStatus('status').notNull().default('generating'),
 

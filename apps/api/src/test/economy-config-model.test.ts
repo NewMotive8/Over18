@@ -622,7 +622,6 @@ describe('rulesets: action costs, allowances and rewards', () => {
   it('refuses invalid values', async () => {
     const rs = await rulesetDraft(1);
     const cases: Array<[string, RegExp]> = [
-      [`INSERT INTO economy_ruleset_action_costs (ruleset_id, action_type, credit_cost) VALUES ($1, 'image', 0)`, /cost_positive/],
       [`INSERT INTO economy_ruleset_action_costs (ruleset_id, action_type, credit_cost) VALUES ($1, 'image', -5)`, /cost_positive/],
       [`INSERT INTO economy_ruleset_action_costs (ruleset_id, action_type, credit_cost, max_duration_seconds) VALUES ($1, 'video', 5, 0)`, /action_costs_duration/],
       [`INSERT INTO economy_ruleset_action_costs (ruleset_id, action_type, credit_cost) VALUES ($1, 'Image Gen', 5)`, /action_costs_action_key/],
@@ -634,6 +633,24 @@ describe('rulesets: action costs, allowances and rewards', () => {
     for (const [sql, error] of cases) {
       await expect(q(sql, [rs.id])).rejects.toThrow(error);
     }
+    /*
+     * A COST OF ZERO IS NOT REFUSED HERE ANY MORE, and that is deliberate.
+     *
+     * "A free action is disabled, not priced at 0" is a PRODUCT rule, and it
+     * acquired an exception: `my_ai_companion` may be enabled at zero, so that
+     * free character creation is a price an operator can see and change rather
+     * than an action that looks switched off. Which actions may do that lives
+     * in the shared catalogue, which this table cannot read.
+     *
+     * So the rule moved up to `economy-admin-service`, where the catalogue is
+     * in scope, and is pinned in `economy-admin.test.ts` ("still refuses a
+     * zero cost for every other action"). The database keeps what is true of
+     * every row regardless of catalogue: never negative.
+     */
+    await expect(
+      q(`INSERT INTO economy_ruleset_action_costs (ruleset_id, action_type, credit_cost) VALUES ($1, 'my_ai_companion', 0)`, [rs.id]),
+    ).resolves.toBeDefined();
+
     // A fractional cost is refused as the application sends it: a PARAMETER.
     // (A numeric LITERAL typed into hand-written SQL is rounded by Postgres
     // before any constraint sees it -- no integer column can prevent that, which

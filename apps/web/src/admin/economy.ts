@@ -22,7 +22,7 @@ import {
  * Sections
  * ------------------------------------------------------------------ */
 
-export type EconomySectionKey = 'preview' | 'plans' | 'packs' | 'action-costs' | 'allowances' | 'rewards' | 'versions';
+export type EconomySectionKey = 'preview' | 'plans' | 'packs' | 'action-costs' | 'allowances' | 'offers' | 'rewards' | 'versions';
 
 export interface EconomySection {
   key: EconomySectionKey;
@@ -62,6 +62,22 @@ export const ECONOMY_SECTIONS: readonly EconomySection[] = [
     label: 'Allowances',
     path: '/admin/economy/allowances',
     manages: 'The catalogue allowances -- part of the one ruleset draft.',
+  },
+  {
+    /*
+     * BETWEEN ALLOWANCES AND REWARDS, and part of the same ruleset draft.
+     *
+     * Not a console of its own: the product promise is that editing an offer
+     * must not change an offer already granted, and a ruleset is already
+     * versioned, scheduled, diffed on review and audited on publish. A
+     * separate store would have needed all of that built again -- which is the
+     * promotion engine this is deliberately not.
+     */
+    key: 'offers',
+    label: 'Offers & promotions',
+    path: '/admin/economy/offers',
+    manages:
+      'Each offer: whether it runs, how long it lasts, how many photos it covers, what they cost and who is eligible -- part of the one ruleset draft. Terms are captured when a character is made, so an edit never changes an offer already granted.',
   },
   {
     key: 'rewards',
