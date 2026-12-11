@@ -52,10 +52,16 @@ interface OhFragment {
   bodyShape?: string;
   /** Her nipple colour, paired to the skin tone rather than left to the provider. */
   nippleColour?: string;
-  /** Free prose appended to `additionalDescription`. MODERATED by the provider. */
-  description?: string;
-  /** Traits for `physicalCharacteristics`, which IS stored and survives onto later photos. */
-  physical?: string[];
+  /*
+   * NO FREE-TEXT APPEARANCE CHANNEL, and both candidates were tried.
+   *
+   * `additionalDescription` reaches the reference render but is never stored,
+   * so a style written there is gone by the next photograph.
+   * `physicalCharacteristics` is stored, but the provider DISCARDS what we
+   * send and replaces it with `["Tattoos"]` -- measured on three saved
+   * characters. Neither can carry an appearance choice, so every attribute
+   * here is a structural field or it is not sent. See `docs/my-ai-oh-mapping-audit.md`.
+   */
   /** Free prose appended to `backstory`. */
   backstory?: string;
 }
@@ -137,44 +143,46 @@ const HAIR_COLOUR: Record<string, OhFragment> = {
 };
 
 /**
- * OhAPI HAS NO HAIR-STYLE FIELD. It has `hairLength` and `hairColour`, and
- * that is all — checked against the live schema, not assumed.
+ * ── EVERY STYLE IS A VALUE THE PROVIDER ACTUALLY STORES ─────────────────────
  *
- * Three of our eight land on a real `hairLength` value. The other five are
- * genuinely a length plus a description, so they set the closest length and
- * add prose. That prose goes to `additionalDescription`, which the provider
- * MODERATES and may reject outright — which is why the styles that need it
- * are the ones most likely to come back a little loose, and why none of the
- * flow's other choices were routed through it.
+ * OhAPI has no hair-STYLE field. What it has is `hairLength`, whose 31 values
+ * are really a mixture of lengths and styles: `Short braids` and `Short afro`
+ * sit in the same list as `Long` and `Waist-Length Hair`.
+ *
+ * Three of the old eight landed on a real value. The other five set the
+ * nearest length and described the rest in prose, and that is what produced
+ * the half-braided hair this audit started from: prose reaches the one
+ * reference render and is then gone, so the style was absent from her record
+ * and from every photograph taken afterwards.
+ *
+ * So the eight offered are now eight that exist. Ponytail and bun are gone
+ * because the provider has no way to express them at all -- better an honest
+ * list than two options that quietly do not work.
  */
 const HAIR_STYLE: Record<string, OhFragment> = {
   straight: { hairLength: 'Long, Straight Hair' },
   bob: { hairLength: 'Chin-length bob' },
   pixie: { hairLength: 'Pixie cut' },
-  /*
-   * BRAIDS ARE STRUCTURAL NOW. `Short braids` is a real `hairLength` value and
-   * the only braided one in the list -- there is no long braid at this
-   * provider -- so the wizard's label and tile say short to match. Asking for
-   * `Long` and then describing braids in prose is what produced the
-   * half-braided hair that prompted this audit.
-   */
   braids: { hairLength: 'Short braids' },
-  wavy: { hairLength: 'Long', description: 'long loose wavy hair', physical: ['long loose wavy hair'] },
-  curly: {
-    hairLength: 'Shoulder-Length Hair',
-    description: 'voluminous curly hair',
-    physical: ['voluminous curly hair'],
-  },
-  ponytail: {
-    hairLength: 'Long',
-    description: 'hair worn in a high ponytail',
-    physical: ['hair worn in a high ponytail'],
-  },
-  bun: {
-    hairLength: 'Long',
-    description: 'hair tied up in a bun',
-    physical: ['hair tied up in a bun'],
-  },
+  afro: { hairLength: 'Short afro' },
+  shoulder: { hairLength: 'Shoulder-Length Hair' },
+  waist: { hairLength: 'Waist-Length Hair' },
+  shaggy: { hairLength: 'Shag' },
+
+  /*
+   * RETIRED, AND KEPT ANYWAY. `wavy`, `curly`, `ponytail` and `bun` are no
+   * longer offered -- the provider has no field that can hold them -- but
+   * companions created before this change still carry those ids, and a
+   * mapping that threw on one of them would be a crash rather than a
+   * migration. Each points at the nearest structural value.
+   *
+   * Nothing re-sends an existing companion through this function today; these
+   * exist so that nothing has to stay true for her to keep working.
+   */
+  wavy: { hairLength: 'Shoulder-Length Hair' },
+  curly: { hairLength: 'Short afro' },
+  ponytail: { hairLength: 'Waist-Length Hair' },
+  bun: { hairLength: 'Shag' },
 };
 
 /**
@@ -595,15 +603,11 @@ export function toOhPayload(input: {
   ];
 
   const merged: OhFragment = {};
-  const descriptions: string[] = [];
   const backstories: string[] = [];
-  const physicals: string[] = [];
   for (const fragment of fragments) {
-    const { description, backstory, personality, physical, ...rest } = fragment;
-    if (description) descriptions.push(description);
+    const { backstory, personality, ...rest } = fragment;
     if (backstory) backstories.push(backstory);
     if (personality) merged.personality = [...(merged.personality ?? []), ...personality];
-    if (physical) physicals.push(...physical);
     Object.assign(merged, rest);
   }
 
@@ -692,18 +696,6 @@ export function toOhPayload(input: {
    * else. The outfit belongs on the IMAGE request, which is the only one
    * that takes a description of a picture. See `openingPhotoPrompt`.
    */
-  // Capped well under OH's 1,000 characters; this is only ever a few phrases.
-  if (descriptions.length) payload.additionalDescription = descriptions.join(', ').slice(0, 900);
-
-  /*
-   * THE DIFFERENCE BETWEEN THIS AND `additionalDescription` IS THAT THIS ONE
-   * IS KEPT. The provider stores `physicalCharacteristics` on the character;
-   * `additionalDescription` reaches the one reference render and is then
-   * gone, which is why a companion asked for braids had no trace of them in
-   * her saved record and started every later photograph without them.
-   */
-  if (physicals.length) payload.physicalCharacteristics = physicals;
-
   return payload;
 }
 

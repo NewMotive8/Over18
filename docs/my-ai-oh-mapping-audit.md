@@ -1,8 +1,8 @@
 # My AI → OhAPI mapping audit
 
 **Date:** 2026-12-11 · **Environment:** Staging
-**Status:** findings accepted; corrections implemented and validated. Hair-style
-revision for wavy / curly / ponytail / bun is still awaiting approval (Part F).
+**Status:** findings accepted; all corrections implemented, validated and deployed to
+staging, including the revised hair-style set.
 
 Every selectable option in all five creation steps, checked against the provider's
 real schema and vocabularies, against what the provider actually stored, and — for
@@ -244,7 +244,7 @@ respected, and every automatically assigned attribute must be intentional.**
 |---|---|
 | Skin tone | **Approved** — automatic, paired to the ethnicity reference tiles. No extra wizard step. |
 | Braids | **Approved** — `Short braids`, with the wizard label and tile to match. |
-| Other unsupported hair styles | **Held** — the full vocabulary and a proposed revised selection are in Part F, for approval before the UI changes. |
+| Other unsupported hair styles | **Approved** — eight structurally supported styles with descriptive labels. See Part F. |
 | Missing personalities | **Approved** — all thirteen now send a personality. |
 | Body shape / relationship status | **Approved** — both paired to the customer's choice. |
 | Unselected sexual and physical attributes | **Approved** — all stated explicitly. |
@@ -256,9 +256,9 @@ The five-step creation flow is unchanged.
 
 ---
 
-## Part F — The complete hair vocabulary, and the proposed revised selection
+## Part F — The hair vocabulary, and the approved selection
 
-**Awaiting approval. No UI has been changed.**
+**Approved and implemented.**
 
 OhAPI has no hair-style field. `hairLength` is the only hair-shape field it has, and its
 31 values mix lengths with styles. This is the entire vocabulary, read live from
@@ -276,32 +276,36 @@ Short braids · Short afro · Shag · Shoulder-Length Hair · Waist-Length Hair 
 Pageboy**. The rest are either extreme lengths (floor, knee), absences (bald, none),
 masculine cuts (mullet, buzz cut) or plain restatements of length.
 
-**Proposed revised selection — eight options, every one structural:**
+**The approved selection — eight options, every one structural:**
 
-| # | Wizard label | `hairLength` sent | Replaces | New tile needed |
-|---|---|---|---|---|
-| 1 | Straight | `Long, Straight Hair` | Straight | no |
-| 2 | Bob | `Chin-length bob` | Bob | no |
-| 3 | Pixie | `Pixie cut` | Pixie | no |
-| 4 | Short braids | `Short braids` | Braids | **yes** |
-| 5 | Afro | `Short afro` | Curly | **yes** |
-| 6 | Shoulder length | `Shoulder-Length Hair` | Wavy | **yes** |
-| 7 | Very long | `Waist-Length Hair` | Ponytail | **yes** |
-| 8 | Layered | `Shag` | Bun | **yes** |
+| # | Wizard label | Wizard id | `hairLength` sent | Replaces | New tile |
+|---|---|---|---|---|---|
+| 1 | Long straight | `straight` | `Long, Straight Hair` | Straight | no |
+| 2 | Bob | `bob` | `Chin-length bob` | Bob | no |
+| 3 | Pixie | `pixie` | `Pixie cut` | Pixie | no |
+| 4 | Short braids | `braids` | `Short braids` | Braids | **yes** |
+| 5 | Short afro | `afro` | `Short afro` | Curly | **yes** |
+| 6 | Shoulder length | `shoulder` | `Shoulder-Length Hair` | Wavy | **yes** |
+| 7 | Waist length | `waist` | `Waist-Length Hair` | Ponytail | **yes** |
+| 8 | Shaggy layers | `shaggy` | `Shag` | Bun | **yes** |
 
-This keeps the count at eight so step 3 of the wizard is unchanged in shape, and every
-option becomes a value the provider actually stores — meaning the style survives onto
-every later photograph instead of living only in the one-shot reference render.
+Step 3 of the wizard is unchanged in shape — still eight tiles — and the five-step flow
+is untouched. Every option is now a value the provider stores, so the style survives onto
+later photographs instead of living only in the one-shot reference render.
 
-**What is lost:** ponytail and bun disappear as concepts. Neither exists at this provider
-in any form, and neither can be delivered reliably — see Part G.
+**What is lost:** ponytail and bun. Neither exists at this provider in any form.
 
-**What it costs:** five new reference tiles per ethnicity, so 25 images. They can be
-generated through the same provider and cropped to match the existing tile style.
+**Companions created before the change** keep their stored ids (`wavy`, `curly`,
+`ponytail`, `bun`). Those four are retired from the wizard but retained in the mapping,
+each pointing at the nearest structural value, so nothing throws and no existing
+companion is modified. In chat they still read naturally: the label resolver falls back
+to the raw id, so "wavy hair" is what her persona says.
 
-**The alternative**, if you would rather keep the current eight labels: leave wavy, curly,
-ponytail and bun on free text and accept that they render loosely and vanish from her
-record. That is today's behaviour, and it is what produced the half-braided hair.
+**The 25 new tiles** were generated through OhAPI itself — one character per
+ethnicity-and-style, photographed from behind against the same warm beige backdrop and
+grey crew-neck top as the existing set. That means each tile is the provider's own render
+of the exact `hairLength` value it is labelled with, which is what "accurately reflects
+its mapped provider value" demands.
 
 ---
 
@@ -389,3 +393,67 @@ ask for is the level that sticks.
 
 No support ticket is needed. Worth re-checking after the next few real companions, since
 this is inference from six characters rather than a documented provider rule.
+
+---
+
+## Part J — Appearance consistency beyond creation
+
+The earlier validation proved the corrected attributes reach the *reference* render. The
+question that matters commercially is whether they survive onto the wardrobe photographs
+a customer pays for, which are a separate request made days later against a saved
+character.
+
+Three saved test characters were each sent through `POST /api/v1/images` with a wardrobe
+prompt ("wearing a summer dress, in a park on a bright day"), and the results compared
+with their creation attributes:
+
+| Character | Created as | Wardrobe photograph |
+|---|---|---|
+| Black + short braids | `Rich Brown`, `Short braids` | Deep brown skin, braided hair — **consistent** |
+| Black + wavy | `Rich Brown`, `Shoulder-Length Hair` | Deep brown skin, long wavy hair — **consistent** |
+| Asian + straight | `Light`, `Long, Straight Hair` | Light skin, black straight hair — **consistent** |
+
+Skin tone and hair both persist. This is the direct consequence of the fields being
+structural: they live on the saved character, so every later image request inherits them.
+It is also why the free-text channels were abandoned — a style described in prose reached
+the first render and nothing after it.
+
+**Note on image style:** `POST /api/v1/images` accepts `style` of `glam` or `amateur`
+only. `realistic` — which is valid on *character* create — is rejected with a 400.
+
+---
+
+## Part K — Do the mandatory defaults change how she behaves?
+
+**No, and this needed no support ticket.**
+
+Her chat persona is built by `companionAsCharacter` in
+`apps/api/src/services/my-ai/my-ai-chat.ts`, entirely from our own stored attributes, her
+name and her age. That function imports nothing from the provider and reads no provider
+id. OhAPI's `nationality`, `lastName`, `orientation`, `kinks`, `biography`, `backstory`
+and `roleplayPrompts` are never read back into conversation at any point.
+
+So the mandatory defaults affect OhAPI's own record and its **image generation** only.
+
+On the image side the evidence is observational but consistent: all six validation
+characters and all three wardrobe photographs were produced with `nationality: American`
+and `orientation: Straight`, and every one matched its ethnicity reference tile. Neither
+value is distorting appearance. Confirmation has been drafted as a question to the
+provider anyway — see `docs/my-ai-ohapi-support-queries.md`.
+
+---
+
+## Part L — Open with the provider
+
+Drafted and awaiting a channel: **`docs/my-ai-ohapi-support-queries.md`**.
+
+OhAPI publishes no support address in its OpenAPI spec — `info` carries only a licence
+URL — so the queries are written and ready but **not sent**. They cover the discarded
+`physicalCharacteristics`, the unhonoured `tattoos`, how to disable auto-assignment of
+unselected preferences, whether the mandatory fields influence the image, and
+confirmation of the `contentLevel` rule.
+
+**Content level remains under watch.** It has read back as `Sexy`, as sent, on every
+character created since the correction. The explanation — that auto-generated explicit
+kinks were escalating it — is inference from a clean run, not a documented rule, so it
+stays on this list until the provider confirms it or a real companion contradicts it.

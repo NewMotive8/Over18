@@ -132,30 +132,49 @@ describe('the values OhAPI actually uses', () => {
 });
 
 describe('hair style, which OhAPI has no field for', () => {
-  it('uses a real hairLength where one exists and adds no prose at all', () => {
-    // `braids` joined this list once `Short braids` was found in the live
-    // vocabulary: it is the only braided value OH has, and asking for `Long`
-    // and describing braids in prose is what produced half-braided hair.
-    for (const id of ['straight', 'bob', 'pixie', 'braids']) {
-      const payload = build({ hairStyle: id });
-      expect(payload.hairLength).toBeTruthy();
-      expect(payload.additionalDescription).toBeUndefined();
+  /*
+   * The whole point of the revised list: a style is a value OH stores, or it
+   * is not offered. Prose reached one render and was never kept, so the style
+   * vanished from every photograph after the first.
+   */
+  const EXPECTED: Record<string, string> = {
+    straight: 'Long, Straight Hair',
+    bob: 'Chin-length bob',
+    pixie: 'Pixie cut',
+    braids: 'Short braids',
+    afro: 'Short afro',
+    shoulder: 'Shoulder-Length Hair',
+    waist: 'Waist-Length Hair',
+    shaggy: 'Shag',
+  };
+
+  it('maps every offered style to a real hairLength value', () => {
+    for (const option of MY_AI_HAIR_STYLES) {
+      expect(EXPECTED[option.id]).toBeTruthy();
+      expect(build({ hairStyle: option.id }).hairLength).toBe(EXPECTED[option.id]);
     }
   });
 
-  it('falls back to a length plus description for the rest', () => {
-    const payload = build({ hairStyle: 'ponytail' });
-    expect(payload.hairLength).toBe('Long');
-    expect(payload.additionalDescription).toContain('ponytail');
+  it('offers exactly the eight that OH can render, and no others', () => {
+    expect(MY_AI_HAIR_STYLES.map((o) => o.id).sort()).toEqual(Object.keys(EXPECTED).sort());
   });
 
-  it('keeps the free text well inside OH’s 1,000-character limit', () => {
-    const payload = build({ hairStyle: 'bun' });
-    expect((payload.additionalDescription ?? '').length).toBeLessThan(1000);
+  it('sends no free text for any style at all', () => {
+    // Neither channel works: `additionalDescription` is not stored and
+    // `physicalCharacteristics` is discarded and replaced with ["Tattoos"].
+    for (const option of MY_AI_HAIR_STYLES) {
+      const payload = build({ hairStyle: option.id });
+      expect(payload.additionalDescription).toBeUndefined();
+      expect(payload.physicalCharacteristics).toBeUndefined();
+    }
   });
 
-  it('asks for braids structurally, because OH really does have a value for them', () => {
-    expect(build({ hairStyle: 'braids' }).hairLength).toBe('Short braids');
+  it('still answers for the four ids retired from the wizard', () => {
+    // Companions created before the change carry these, and a throw here
+    // would be a crash rather than a migration.
+    for (const id of ['wavy', 'curly', 'ponytail', 'bun']) {
+      expect(build({ hairStyle: id }).hairLength).toBeTruthy();
+    }
   });
 });
 

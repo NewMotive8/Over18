@@ -67,15 +67,30 @@ export const MY_AI_HAIR_COLOURS = [
   { id: 'red', label: 'Red' },
 ] as const satisfies readonly MyAiOption[];
 
+/**
+ * ── EIGHT STYLES THE PROVIDER CAN ACTUALLY RENDER ───────────────────────────
+ *
+ * Every id here maps to a real OhAPI `hairLength` value, which is the only
+ * hair-shape field it has. The labels are deliberately descriptive -- "Long
+ * straight", not "Straight" -- because each one now names a specific thing
+ * the provider will draw, and the tile beside it shows that thing.
+ *
+ * `wavy`, `curly`, `ponytail` and `bun` were retired here: the first two were
+ * approximations and the last two have no equivalent at the provider in any
+ * form. They were asking for a length and then describing the style in prose,
+ * which reached one render and was never stored -- so the style vanished from
+ * every photograph taken afterwards. Companions created before the change
+ * keep their stored id; see the retired entries in `oh-mapping.ts`.
+ */
 export const MY_AI_HAIR_STYLES = [
-  { id: 'straight', label: 'Straight' },
-  { id: 'wavy', label: 'Wavy' },
-  { id: 'curly', label: 'Curly' },
+  { id: 'straight', label: 'Long straight' },
   { id: 'bob', label: 'Bob' },
   { id: 'pixie', label: 'Pixie' },
-  { id: 'ponytail', label: 'Ponytail' },
-  { id: 'braids', label: 'Braids' },
-  { id: 'bun', label: 'Bun' },
+  { id: 'braids', label: 'Short braids' },
+  { id: 'afro', label: 'Short afro' },
+  { id: 'shoulder', label: 'Shoulder length' },
+  { id: 'waist', label: 'Waist length' },
+  { id: 'shaggy', label: 'Shaggy layers' },
 ] as const satisfies readonly MyAiOption[];
 
 export const MY_AI_EYE_COLOURS = [
