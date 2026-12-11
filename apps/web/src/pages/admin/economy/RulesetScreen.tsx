@@ -213,7 +213,7 @@ export function AllowancesEditor({
                     disabled={unlimited}
                     placeholder={unlimited ? 'Unlimited' : ''}
                     onChange={(ev) => onChange({ ...allowances, [key]: ev.target.value })}
-                    className={`w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 disabled:opacity-40`}
+                    className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 disabled:opacity-40"
                   />
                   {unlimitable && (
                     <label className="flex items-center gap-2 text-xs text-zinc-300">
