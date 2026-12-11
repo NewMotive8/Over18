@@ -42,6 +42,17 @@ export interface OfferCountdownProps {
   photosRemaining?: number;
   /** Called once, when the last second runs out while someone is watching. */
   onExpired?: () => void;
+  /**
+   * The grid-tile size: the clock, and "FREE" only when it is free.
+   *
+   * A tile in a two-up grid is about 170px across. The full pill -- dot,
+   * "Photo · 20 Credits (2 left)", and a running clock -- is wider than that,
+   * so on a tile it either wrapped into three lines over her face or ran off
+   * the edge. What survives is what the tile has to convey: that there is a
+   * clock on this companion, and how long is left. The terms are on her page,
+   * one tap away, where there is room to state them properly.
+   */
+  compact?: boolean;
 }
 
 export default function OfferCountdown({
@@ -50,6 +61,7 @@ export default function OfferCountdown({
   credits = 0,
   photosRemaining = 1,
   onExpired,
+  compact = false,
 }: OfferCountdownProps) {
   const [remaining, setRemaining] = useState(() => msUntil(expiresAt, clock));
 
@@ -87,7 +99,9 @@ export default function OfferCountdown({
 
   return (
     <div
-      className="pointer-events-none absolute left-3 top-3 flex items-center gap-2 rounded-full bg-black/70 px-3 py-1.5 backdrop-blur-sm"
+      className={`pointer-events-none absolute flex items-center rounded-full bg-black/70 backdrop-blur-sm ${
+        compact ? 'left-2 top-2 gap-1.5 px-2 py-1' : 'left-3 top-3 gap-2 px-3 py-1.5'
+      }`}
       /*
        * Announced politely and only on the minute's worth of change a reader
        * cares about: a live region that speaks every second is unusable with a
@@ -101,11 +115,22 @@ export default function OfferCountdown({
         className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-rose-500"
         aria-hidden="true"
       />
-      <span className="text-xs font-semibold uppercase tracking-wide text-rose-200">
-        {label}
-        {left}
-      </span>
-      <span className="font-mono text-xs font-semibold tabular-nums text-white">
+      {/* On a tile the word is worth the pixels only when it says "free". */}
+      {(!compact || free) && (
+        <span
+          className={`font-semibold uppercase tracking-wide text-rose-200 ${
+            compact ? 'text-[10px]' : 'text-xs'
+          }`}
+        >
+          {compact ? 'Free' : label}
+          {compact ? '' : left}
+        </span>
+      )}
+      <span
+        className={`font-mono font-semibold tabular-nums text-white ${
+          compact ? 'text-[10px]' : 'text-xs'
+        }`}
+      >
         {formatCountdown(remaining)}
       </span>
     </div>

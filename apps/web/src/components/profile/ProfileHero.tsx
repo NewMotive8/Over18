@@ -1,8 +1,9 @@
 import { useRef, useState, type ReactNode } from 'react';
 import type { CharacterMediaItem } from '../../lib/media';
 import HeroMedia from '../HeroMedia';
-import { ChevronLeftIcon, CrownIcon } from '../icons';
+import { ChevronLeftIcon } from '../icons';
 import CharacterAvatar from '../CharacterAvatar';
+import IdentityBadge, { type IdentityBadgeKind } from './IdentityBadge';
 
 /**
  * Persona profile hero media player (US-29 / brief §2).
@@ -29,6 +30,8 @@ export default function ProfileHero({
   onBack,
   onOpen,
   topRight,
+  badge = 'vip',
+  placeholder,
 }: {
   items: CharacterMediaItem[];
   name: string;
@@ -39,6 +42,18 @@ export default function ProfileHero({
   onOpen: (index: number) => void;
   /** Opposite Back -- the page puts the customer's Credits here. */
   topRight?: ReactNode;
+  /** What the pill beside her name says. See `IdentityBadge`. */
+  badge?: IdentityBadgeKind;
+  /**
+   * Shown in the media frame when there are no items at all.
+   *
+   * A catalogue character always has something; a companion being drawn right
+   * now has nothing for about a minute, and an empty scroller would collapse
+   * the hero to a strip of gradient with a Back button floating in it. The
+   * frame, the gradients, the controls and the identity overlay all still
+   * belong on screen while she is being made -- only the picture is missing.
+   */
+  placeholder?: ReactNode;
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState(0);
@@ -66,6 +81,9 @@ export default function ProfileHero({
         onScroll={onScroll}
         className="flex snap-x snap-mandatory overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
+        {items.length === 0 && placeholder && (
+          <div className="relative aspect-[4/5] w-full shrink-0 bg-zinc-900">{placeholder}</div>
+        )}
         {items.map((item, i) => (
           <button
             key={item.id}
@@ -158,9 +176,7 @@ export default function ProfileHero({
           <div className="flex items-center gap-2">
             <h1 className="truncate text-2xl font-black tracking-tight text-white drop-shadow">{name}</h1>
             {age !== null && <span className="text-lg font-semibold text-zinc-200">{age}</span>}
-            <span className="inline-flex items-center gap-1 rounded-full bg-amber-400/90 px-2 py-0.5 text-[10px] font-bold text-amber-950">
-              <CrownIcon className="h-3 w-3" /> VIP
-            </span>
+            <IdentityBadge kind={badge} size="sm" />
           </div>
           <p className="mt-0.5 flex items-center gap-1.5 text-xs text-zinc-300">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" /> Online now

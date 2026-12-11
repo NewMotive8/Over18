@@ -8,8 +8,14 @@ import {
   type ServerClock,
 } from '@over18/shared';
 import { ApiRequestError, myAiApi } from '../lib/api';
+import { absoluteMediaUrl, type CharacterMediaItem } from '../lib/media';
 import { useCustomerEconomy } from '../lib/customerEconomy.adapter';
 import CreatingPortrait from '../components/my-ai/CreatingPortrait';
+import CreditsPill from '../components/CreditsPill';
+import ProfileHero from '../components/profile/ProfileHero';
+import ProfileIdentity from '../components/profile/ProfileIdentity';
+import ProfileActions from '../components/profile/ProfileActions';
+import CompanionTabs, { type CompanionTab } from '../components/my-ai/CompanionTabs';
 import {
   rememberDressPromptDismissed,
   wasDressPromptDismissed,
@@ -20,7 +26,6 @@ import PhotoGrid, { galleryOrder } from '../components/my-ai/PhotoGrid';
 import PhotoReadyToast from '../components/my-ai/PhotoReadyToast';
 import PhotoViewer from '../components/my-ai/PhotoViewer';
 import PhotoComposer from '../components/my-ai/PhotoComposer';
-import { ChevronLeftIcon, MessageIcon } from '../components/icons';
 
 /**
  * One companion, full screen, with everything that exists of her.
@@ -70,7 +75,16 @@ export default function MyAiCompanionPage() {
    * including straight after someone closed it.
    */
   const [search] = useSearchParams();
-  const [composing, setComposing] = useState(() => search.get('dress') === 'free');
+  /**
+   * Which half of the bar is showing: her gallery, or the wardrobe.
+   *
+   * Gallery by default -- arriving at her page, what you want is to see her.
+   * `?dress=free` opens on + Add instead, which is the My AI tile's free-photo
+   * countdown handing somebody straight to the thing it was counting down to.
+   */
+  const [tab, setTab] = useState<CompanionTab>(() =>
+    search.get('dress') === 'free' ? 'add' : 'gallery',
+  );
   const [starting, setStarting] = useState(false);
   /**
    * Whether to invite the user to dress her.
@@ -204,7 +218,9 @@ export default function MyAiCompanionPage() {
       // Re-read rather than splicing the new one in: the gallery's order is
       // the server's, and guessing it here is how the two drift apart.
       await load();
-      setComposing(false);
+      // Back to the gallery, where the new photograph is: staying on the
+      // wardrobe would hide the thing they just made.
+      setTab('gallery');
       /*
        * The invitation has been taken, so it stops inviting — and it stays
        * gone on the next visit, not just this one. Someone who has dressed
@@ -302,6 +318,12 @@ export default function MyAiCompanionPage() {
    * for new photos yet" or start a second provider render alongside the first.
    */
   const portraitPending = companion.portraitStatus === 'pending';
+  /*
+   * ONE RENDER AT A TIME, and the screen says so rather than letting somebody
+   * press a button the server will refuse. Her opening portrait counts: it is
+   * a provider render on her own record, not a row in `photos`, so without it
+   * the wardrobe would look open during the minute she is being drawn.
+   */
   const busy = portraitPending || photos.some((p) => p.status === 'generating');
 
   /*
@@ -316,166 +338,241 @@ export default function MyAiCompanionPage() {
   /* One order, shared by the grid and the viewer, so an index means one thing. */
   const ordered = galleryOrder(photos);
 
+  /*
+   * HER HERO IS HER PROFILE PHOTOGRAPH -- one picture, as a character's page
+   * shows one clip. The rest are in the Gallery below, laid out to be
+   * browsed, which is the same division the catalogue profile makes.
+   */
+  const profileSrc = companion.imageUrl ? absoluteMediaUrl(companion.imageUrl) : undefined;
+  const heroItems: CharacterMediaItem[] = profileSrc
+    ? [{ id: `${companion.id}-profile`, media: { kind: 'image', src: profileSrc }, premium: false }]
+    : [];
+
+  /*
+   * Which photograph the hero is showing, as an index into the gallery, so
+   * tapping it opens the viewer on THAT one rather than on whatever happens
+   * to be first. Falls back to the start when she has no chosen profile
+   * photograph and no original -- an empty gallery never opens the viewer.
+   */
+  const heroIndex = Math.max(
+    0,
+    ordered.findIndex((p) =>
+      companion.profilePhotoId ? p.id === companion.profilePhotoId : p.isReference === true,
+    ),
+  );
+
   return (
-    <section className="flex flex-col gap-4 pb-8">
-      <div className="flex items-center gap-2">
-        <Link
-          to="/my-ai"
-          className="flex items-center gap-1 text-sm font-medium text-zinc-400 transition-colors hover:text-zinc-200"
-        >
-          <ChevronLeftIcon className="h-4 w-4" />
-          My AI
-        </Link>
-      </div>
+    /*
+      THE CHARACTER PROFILE LAYOUT, FOR A CHARACTER THEY MADE.
+      ── WHAT IS THE SAME ──────────────────────────────────────────────────
+      The full-bleed hero, the identity overlay, the actions row, the pill tab
+      bar, and on a desktop the two-column split with the media column sticky.
+      Someone who has learned a character's page has learned this one.
 
-      <div>
-        <h2 className="text-2xl font-semibold text-white">{companion.name}</h2>
-        <p className="text-sm text-zinc-400">{companion.age} years · only you can see her</p>
-      </div>
+      ── WHAT IS DIFFERENT, AND WHY ────────────────────────────────────────
+      No About tab. About is the story an operator wrote about a catalogue
+      character; the person reading this page CHOSE every attribute of hers
+      two screens ago, so the tab would be their own form read back to them.
+      The slot holds + Add instead, which is the thing they actually came for.
 
-      {notice && (
-        <p
-          role="alert"
-          className="rounded-lg border border-rose-900 bg-rose-950/40 px-3 py-2 text-sm text-rose-200"
-        >
-          {notice}
-          {noticeNeedsCredits && (
-            <>
-              {' '}
-              <Link to="/credits" className="font-semibold text-rose-100 underline underline-offset-2">
-                Get Credits
-              </Link>
-            </>
-          )}
-        </p>
-      )}
-
-      <Link
-        to={`/my-ai/${id}/chat`}
-        className="flex items-center justify-center gap-2 rounded-xl bg-rose-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-rose-500"
-      >
-        <MessageIcon className="h-4 w-4" />
-        Chat with {companion.name}
-      </Link>
-
-      {/*
-        * THE INVITATION TO DRESS HER, which is what replaced the automatic
-        * bikini photograph creation used to pay for. Shown only while she has
-        * no photographs of her own: once she has one, the wardrobe has been
-        * found and "New photo" below is the way back to it.
-        */}
-      {dressPrompt && !composing && photos.filter((p) => !p.isReference).length === 0 && (
-        <IntroOfferPopup
-          companion={companion}
-          msLeft={msLeft}
-          busy={starting}
-          onPick={(outfit) => {
-            /*
-             * Into the picker with it chosen, NOT straight into a render. The
-             * offer is spent once; spending it on one tap with no confirmation
-             * is how somebody ends up with a photograph they did not choose.
-             */
-            setPickedOutfit(outfit);
-            setComposing(true);
-          }}
-          onDismiss={() => {
-            /* Closing costs nothing: the offer lives on her record. */
-            setDressPrompt(false);
-            rememberDressPromptDismissed(id);
-          }}
+      No Call, because there is no call route for a companion, and no Premium,
+      because she is already theirs. See `ProfileActions`.
+    */
+    <div className="flex flex-col pb-10 lg:grid lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)] lg:items-start lg:gap-10 lg:pb-16 lg:pt-8">
+      <div className="lg:sticky lg:top-24">
+        <ProfileHero
+          items={heroItems}
+          name={companion.name}
+          age={companion.age}
+          avatarPoster={profileSrc}
+          /* Not VIP: the fact worth carrying about her is that she is theirs alone. */
+          badge="private"
+          placeholder={
+            portraitPending ? (
+              <CreatingPortrait
+                label={companion.status === 'ready' ? 'Her photo is developing' : 'Creating…'}
+              />
+            ) : (
+              <div className="flex h-full w-full flex-col items-center justify-center gap-1 px-6 text-center">
+                <span className="text-sm text-zinc-400">No photo of her yet</span>
+                <span className="text-xs text-zinc-600">Add one below</span>
+              </div>
+            )
+          }
+          onBack={() => navigate('/my-ai')}
+          onOpen={() => ordered.length > 0 && setViewing(heroIndex)}
+          topRight={<CreditsPill />}
         />
-      )}
+      </div>
 
-      {composing ? (
-        describing ? (
-          <PhotoComposer
-            name={companion.name}
+      <div className="flex flex-col gap-4 px-4 pt-4 lg:gap-5 lg:px-0 lg:pt-0">
+        {/* Desktop only: on a phone her identity overlays the media. */}
+        <ProfileIdentity
+          name={companion.name}
+          age={companion.age}
+          avatarPoster={profileSrc}
+          badge="private"
+        />
+
+        {notice && (
+          <p
+            role="alert"
+            className="rounded-lg border border-rose-900 bg-rose-950/40 px-3 py-2 text-sm text-rose-200"
+          >
+            {notice}
+            {noticeNeedsCredits && (
+              <>
+                {' '}
+                <Link to="/credits" className="font-semibold text-rose-100 underline underline-offset-2">
+                  Get Credits
+                </Link>
+              </>
+            )}
+          </p>
+        )}
+
+        <ProfileActions onChat={() => navigate(`/my-ai/${id}/chat`)} />
+
+        {portraitPending && (
+          <div className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900/40 p-3">
+            <div className="relative h-20 w-15 shrink-0 overflow-hidden rounded-lg">
+              <CreatingPortrait />
+            </div>
+            <div>
+              <p className="text-sm font-semibold text-zinc-200">{companion.name} is being drawn</p>
+              <p className="text-xs text-zinc-500">
+                Her first photo lands in about a minute. You can start chatting now.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/*
+          * THE INVITATION TO DRESS HER, which is what replaced the automatic
+          * bikini photograph creation used to pay for. Shown only while she has
+          * no photographs of her own: once she has one, the wardrobe has been
+          * found and + Add is the way back to it.
+          */}
+        {dressPrompt && tab === 'gallery' && photos.filter((p) => !p.isReference).length === 0 && (
+          <IntroOfferPopup
+            companion={companion}
+            msLeft={msLeft}
             busy={starting}
-            initialOutfit={pickedOutfit}
-            onCancel={() => {
-              setDescribing(false);
-              setComposing(false);
-              setPickedOutfit(null);
+            onPick={(outfit) => {
+              /*
+               * Into the picker with it chosen, NOT straight into a render. The
+               * offer is spent once; spending it on one tap with no confirmation
+               * is how somebody ends up with a photograph they did not choose.
+               */
+              setPickedOutfit(outfit);
+              setTab('add');
             }}
-            onCreate={createPhoto}
+            onDismiss={() => {
+              /* Closing costs nothing: the offer lives on her record. */
+              setDressPrompt(false);
+              rememberDressPromptDismissed(id);
+            }}
           />
-        ) : (
-          <div className="flex flex-col gap-2">
-            <OutfitPicker
-              companion={companion}
-              balance={balance}
-              msLeft={msLeft}
+        )}
+
+        <CompanionTabs active={tab} onChange={setTab} photoCount={ordered.length} />
+
+        {tab === 'add' ? (
+          busy ? (
+            <p className="rounded-xl border border-zinc-800 bg-zinc-900/40 px-4 py-8 text-center text-sm text-zinc-500">
+              {portraitPending
+                ? `${companion.name} is still being made. Her first photo lands in about a minute.`
+                : 'A photo is being made. You can add another as soon as it lands.'}
+            </p>
+          ) : describing ? (
+            <PhotoComposer
+              name={companion.name}
               busy={starting}
               initialOutfit={pickedOutfit}
               onCancel={() => {
-                setComposing(false);
+                setDescribing(false);
+                setTab('gallery');
                 setPickedOutfit(null);
               }}
-              onCreate={(outfit) => createPhoto({ style: 'glam', outfit })}
+              onCreate={createPhoto}
             />
-            {/*
-              * THE BOX STAYS. The wardrobe is the fast path, not a replacement
-              * for asking in your own words -- taking that away would be a
-              * smaller feature wearing this one's name.
-              */}
-            <button
-              type="button"
-              onClick={() => setDescribing(true)}
-              className="text-center text-xs text-zinc-500 underline underline-offset-2 hover:text-zinc-300"
-            >
-              or describe your own
-            </button>
-          </div>
-        )
-      ) : (
-        <button
-          type="button"
-          onClick={() => setComposing(true)}
-          disabled={busy}
-          className="w-full rounded-xl border border-zinc-700 px-5 py-3 text-sm font-semibold text-zinc-200 transition-colors hover:border-zinc-600 disabled:cursor-not-allowed disabled:text-zinc-600"
-        >
-          {portraitPending
-            ? 'Her first photo is being made…'
-            : busy
-              ? 'A photo is being made…'
-              : `New photo of ${companion.name}`}
-        </button>
-      )}
-
-      {portraitPending && (
-        <div className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900/40 p-3">
-          <div className="relative h-20 w-15 shrink-0 overflow-hidden rounded-lg">
-            <CreatingPortrait />
-          </div>
-          <div>
-            <p className="text-sm font-semibold text-zinc-200">{companion.name} is being drawn</p>
-            <p className="text-xs text-zinc-500">
-              Her first photo lands in about a minute. You can start chatting now.
-            </p>
-          </div>
-        </div>
-      )}
-
-      {ordered.length === 0 && !portraitPending ? (
-        <p className="rounded-xl border border-zinc-800 bg-zinc-900/40 px-4 py-8 text-center text-sm text-zinc-500">
-          No photos yet. Create your first one above.
-        </p>
-      ) : (
-        <div className="flex flex-col gap-2">
-          <h2 className="text-sm font-semibold text-zinc-300">
-            Gallery{' '}
-            <span className="font-normal text-zinc-500">
-              · {ordered.length} {ordered.length === 1 ? 'photo' : 'photos'}
-            </span>
-          </h2>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <OutfitPicker
+                companion={companion}
+                balance={balance}
+                msLeft={msLeft}
+                busy={starting}
+                initialOutfit={pickedOutfit}
+                onCancel={() => {
+                  setTab('gallery');
+                  setPickedOutfit(null);
+                }}
+                onCreate={(outfit) => createPhoto({ style: 'glam', outfit })}
+              />
+              {/*
+                * THE BOX STAYS. The wardrobe is the fast path, not a replacement
+                * for asking in your own words -- taking that away would be a
+                * smaller feature wearing this one's name.
+                */}
+              <button
+                type="button"
+                onClick={() => setDescribing(true)}
+                className="text-center text-xs text-zinc-500 underline underline-offset-2 hover:text-zinc-300"
+              >
+                or describe your own
+              </button>
+            </div>
+          )
+        ) : ordered.length === 0 && !portraitPending ? (
+          <p className="rounded-xl border border-zinc-800 bg-zinc-900/40 px-4 py-8 text-center text-sm text-zinc-500">
+            No photos yet. Tap <span className="font-semibold text-zinc-300">+ Add</span> to make her
+            first one.
+          </p>
+        ) : (
           <PhotoGrid
             photos={ordered}
             name={companion.name}
             profilePhotoId={companion.profilePhotoId ?? null}
             onOpen={setViewing}
           />
+        )}
+
+        <div className="mt-4 border-t border-zinc-800 pt-4">
+          {confirmingDelete ? (
+            <div className="flex flex-col gap-2 rounded-xl border border-rose-900 bg-rose-950/30 p-4 text-center">
+              <p className="text-sm font-semibold text-zinc-100">Delete {companion.name}?</p>
+              <p className="text-xs text-zinc-400">
+                She and all {photos.length} of her photos go. This cannot be undone.
+              </p>
+              <div className="mt-1 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmingDelete(false)}
+                  className="flex-1 rounded-lg border border-zinc-700 px-3 py-2 text-xs font-semibold text-zinc-200"
+                >
+                  Keep her
+                </button>
+                <button
+                  type="button"
+                  onClick={removeCompanion}
+                  className="flex-1 rounded-lg bg-rose-600 px-3 py-2 text-xs font-semibold text-white"
+                >
+                  Delete
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmingDelete(true)}
+              className="w-full rounded-xl border border-zinc-800 px-5 py-3 text-sm font-medium text-zinc-500 transition-colors hover:border-zinc-700 hover:text-zinc-300"
+            >
+              Delete {companion.name}
+            </button>
+          )}
         </div>
-      )}
+      </div>
 
       {viewing !== null && ordered[viewing] && (
         <PhotoViewer
@@ -510,41 +607,6 @@ export default function MyAiCompanionPage() {
           onDismiss={() => setArrived(null)}
         />
       )}
-
-      <div className="mt-4 border-t border-zinc-800 pt-4">
-        {confirmingDelete ? (
-          <div className="flex flex-col gap-2 rounded-xl border border-rose-900 bg-rose-950/30 p-4 text-center">
-            <p className="text-sm font-semibold text-zinc-100">Delete {companion.name}?</p>
-            <p className="text-xs text-zinc-400">
-              She and all {photos.length} of her photos go. This cannot be undone.
-            </p>
-            <div className="mt-1 flex gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmingDelete(false)}
-                className="flex-1 rounded-lg border border-zinc-700 px-3 py-2 text-xs font-semibold text-zinc-200"
-              >
-                Keep her
-              </button>
-              <button
-                type="button"
-                onClick={removeCompanion}
-                className="flex-1 rounded-lg bg-rose-600 px-3 py-2 text-xs font-semibold text-white"
-              >
-                Delete
-              </button>
-            </div>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setConfirmingDelete(true)}
-            className="w-full rounded-xl border border-zinc-800 px-5 py-3 text-sm font-medium text-zinc-500 transition-colors hover:border-zinc-700 hover:text-zinc-300"
-          >
-            Delete {companion.name}
-          </button>
-        )}
-      </div>
-    </section>
+    </div>
   );
 }

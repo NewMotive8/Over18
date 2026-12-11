@@ -167,7 +167,20 @@ export default function AppShell() {
   // drops its default brand bar and content padding. Every other screen keeps
   // the original shell chrome unchanged.
   const isLobby = pathname === '/characters';
-  const isProfile = /^\/characters\/[^/]+$/.test(pathname);
+  /*
+   * A PROFILE IS A PROFILE WHOEVER MADE HER.
+   *
+   * Two routes render the same page now: a catalogue character, and a
+   * companion from My AI. The companion page was an ordinary padded screen
+   * until it grew the profile's full-bleed hero, at which point the shell's
+   * own `px-4` inset the hero by a thumb's width on each side and the brand
+   * bar sat above a header that already had a Back control in it.
+   *
+   * The pattern is anchored at both ends so it matches HER page and not her
+   * chat (`/my-ai/:id/chat`), which is a different screen entirely.
+   */
+  const isProfile =
+    /^\/characters\/[^/]+$/.test(pathname) || /^\/my-ai\/[^/]+$/.test(pathname);
   const isImmersive = isLobby || isProfile;
   // The Credits Store alone is laid out in two columns on a wide screen (hero
   // left, store right).

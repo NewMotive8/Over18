@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  offerOpen,
   serverClockFrom,
   type MyAiCompanion,
   type MyAiDraft,
@@ -9,13 +8,12 @@ import {
 } from '@over18/shared';
 import { ApiRequestError, myAiApi } from '../lib/api';
 import { MyAiSignInRequired } from '../lib/myAiDraft';
-import { absoluteMediaUrl } from '../lib/media';
 import { useAuth } from '../auth/AuthContext';
 import CreateFlow from '../components/my-ai/CreateFlow';
+import CompanionTile from '../components/my-ai/CompanionTile';
+import PageContainer from '../components/PageContainer';
 import PageHeader from '../components/PageHeader';
-import { MessageIcon, MyAiIcon } from '../components/icons';
-import CreatingPortrait from '../components/my-ai/CreatingPortrait';
-import OfferCountdown from '../components/my-ai/OfferCountdown';
+import { MyAiIcon } from '../components/icons';
 
 /**
  * My AI — where a user builds and keeps their own companion.
@@ -58,179 +56,6 @@ const POLL_MAX_ATTEMPTS = 60;
  */
 const outstanding = (c: MyAiCompanion) =>
   c.status === 'generating' || c.portraitStatus === 'pending';
-
-/**
- * One companion, filling the screen.
- *
- * ── WHY FULL-BLEED AND NOT A GRID ───────────────────────────────────────────
- *
- * A two-up grid of 150px thumbnails shows you that you have companions. It
- * does not show you the companions. These pictures took a minute each to make
- * and are the entire point of the feature, so they get the width of the
- * phone and are scrolled through one at a time.
- *
- * THE WHOLE CARD IS THE LINK. Delete and "new photo" live on her own page,
- * one tap away, rather than crowding a picture with controls — which also
- * means nothing here can be tapped by accident while scrolling past.
- */
-function CompanionCard({
-  companion,
-  clock,
-}: {
-  companion: MyAiCompanion;
-  clock: ServerClock;
-}) {
-  /*
-   * ── THE OFFER, RE-JUDGED AS THE SECONDS RUN OUT ───────────────────────────
-   *
-   * The server withholds `freePhotoExpiresAt` once the offer is spent or gone,
-   * so on load this is simply "did the server send a deadline". But a card can
-   * sit on screen for the whole window, so the countdown tells us when it
-   * lapses and both it and the CTA go together. Without this the timer would
-   * vanish at zero and leave a free button that is no longer free.
-   */
-  const [lapsed, setLapsed] = useState(false);
-  const onOffer = !lapsed && offerOpen(companion, clock);
-
-  return (
-    /* The card and the chat button are SIBLINGS, not nested links: an <a>
-       inside an <a> is invalid and browsers resolve it by dropping one. */
-    <div className="relative overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900">
-      <Link to={`/my-ai/${companion.id}`} className="block">
-      {/*
-       * NO FIXED ASPECT ON A LOADED PICTURE — this is where heads got cut.
-       *
-       * The frame was `aspect-[3/4]` with `object-cover`, and the provider
-       * returns 720x1280 (9:16). A taller image poured into a shorter box is
-       * cropped top AND bottom, and the top of a portrait is somebody's head.
-       *
-       * The picture now sets the height and is never cropped, whatever ratio
-       * the provider sends. Only the placeholders, which have no intrinsic
-       * size, keep a fixed shape.
-       */}
-      <div className="relative w-full">
-        {companion.imageUrl ? (
-          /*
-           * `absoluteMediaUrl`, NOT the bare path — where the first finished
-           * companion came out as a broken-image icon. The API answers on its
-           * own host; `/api/my-ai/:id/image` asked of the WEB host reaches a
-           * static server that returns index.html, so the browser got HTML
-           * where it wanted a JPEG. The session cookie still rides along: it
-           * is SameSite=None; Secure, so a cross-origin <img> carries it.
-           */
-          <img
-            src={absoluteMediaUrl(companion.imageUrl)}
-            alt={companion.name}
-            loading="lazy"
-            decoding="async"
-            className="block w-full"
-          />
-        ) : companion.status === 'failed' ? (
-          <div className="flex aspect-[3/4] w-full items-center justify-center bg-zinc-900 text-sm text-zinc-500">
-            Couldn&apos;t be drawn
-          </div>
-        ) : companion.portraitStatus === 'pending' ? (
-          /*
-           * ── HER PICTURE IS STILL COMING, AND SHE MAY ALREADY BE FINISHED ──
-           *
-           * These are two different waits wearing the same placeholder. She is
-           * drawn in about twenty seconds; her opening photograph is a second
-           * provider render that takes a further minute and cannot be made
-           * faster. So for most of this frame's life she is DONE — named, on
-           * the list, and ready to talk to — and only her photograph is
-           * outstanding. The label says which wait this is, because "Creating…"
-           * over a companion you could already be chatting to is just wrong.
-           *
-           * The placeholder has no picture to take its height from, so unlike
-           * a loaded photograph it keeps a shape of its own.
-           */
-          <div className="relative aspect-[3/4] w-full">
-            <CreatingPortrait
-              label={companion.status === 'ready' ? 'Her photo is developing' : 'Creating…'}
-            />
-          </div>
-        ) : (
-          /*
-           * SHE EXISTS, WITH NO PICTURE AND NONE ON THE WAY. Her opening
-           * photograph failed while the character herself — the expensive,
-           * irreversible part — was already saved. Keeping her is right;
-           * filling the gap with the provider's nude reference would not be.
-           * Her page offers a photo.
-           */
-          <div className="flex aspect-[3/4] w-full flex-col items-center justify-center gap-1 bg-zinc-900 px-6 text-center">
-            <span className="text-sm text-zinc-400">No photo yet</span>
-            <span className="text-xs text-zinc-600">Tap to make her one</span>
-          </div>
-        )}
-
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/40 to-transparent px-4 pb-5 pt-20">
-          <p className="text-2xl font-semibold text-white">{companion.name}</p>
-          <p className="text-sm text-zinc-300">{companion.age} years</p>
-        </div>
-
-        {/* Over her picture, top-left, clear of the name at the bottom. */}
-        {onOffer && companion.offer && (
-          <OfferCountdown
-            expiresAt={companion.offer.expiresAt}
-            clock={clock}
-            credits={companion.offer.creditCost}
-            photosRemaining={companion.offer.photosRemaining}
-            onExpired={() => setLapsed(true)}
-          />
-        )}
-      </div>
-      </Link>
-
-      {/* Straight into the conversation, without going through her page —
-          talking to her is the thing people come back for. */}
-      <Link
-        to={`/my-ai/${companion.id}/chat`}
-        aria-label={`Chat with ${companion.name}`}
-        className="absolute right-3 top-3 z-10 flex h-12 w-12 items-center justify-center rounded-full bg-rose-600 text-white shadow-lg transition-colors hover:bg-rose-500"
-      >
-        <MessageIcon className="h-5 w-5" />
-      </Link>
-
-      {/*
-        * ── THE FREE PHOTO, OFFERED WHERE THE COUNTDOWN IS ────────────────────
-        *
-        * A sibling of the card's link, not nested inside it: an <a> within an
-        * <a> is invalid and the browser silently drops one of them, which
-        * would make either this or the whole card dead.
-        *
-        * It goes to her page with the wardrobe open rather than firing the
-        * render from here. The free photo is the one that converts someone
-        * into a returning customer, and spending it on an outfit they did not
-        * choose would waste it — so the tap opens the choice, and the choice
-        * spends it.
-        *
-        * Disabled, not hidden, until she can be photographed: the provider
-        * mints the id its image endpoint needs a dozen-odd seconds after her
-        * picture appears, and a live button in that window is one that fails.
-        */}
-      {onOffer &&
-        companion.offer &&
-        (companion.canAddPhotos ? (
-          <Link
-            to={`/my-ai/${companion.id}?dress=free`}
-            className="block border-t border-zinc-800 bg-rose-600/15 px-4 py-3 text-center text-sm font-semibold text-rose-100 transition-colors hover:bg-rose-600/30"
-          >
-            {/* The button names the price it will charge, which at the usual
-                zero is "free" and otherwise is the discounted amount. */}
-            {companion.offer.creditCost === 0
-              ? 'Create free photo'
-              : `Create photo · ${companion.offer.creditCost} Credits`}
-          </Link>
-        ) : (
-          <p className="border-t border-zinc-800 px-4 py-3 text-center text-sm text-zinc-500">
-            {companion.offer.creditCost === 0
-              ? 'Finishing her off — your free photo is next'
-              : 'Finishing her off — your offer photo is next'}
-          </p>
-        ))}
-    </div>
-  );
-}
 
 export default function MyAiPage() {
   const { user } = useAuth();
@@ -400,14 +225,39 @@ export default function MyAiPage() {
 
   /* ---------------------------------------------------------------- *
    * Her, and any others
+   *
+   * ── THE SAME GRID AS FAVOURITES ──────────────────────────────────
+   *
+   * These two screens hold the same kind of thing -- characters that
+   * are mine -- and used to present it in two different shapes: a 3:4
+   * grid you take in at a glance, and a stack of full-bleed cards you
+   * scrolled one companion at a time. The stack showed the pictures
+   * beautifully and showed you almost nothing else; with five
+   * companions the fifth was four screens down.
+   *
+   * Create New sits at the TOP RIGHT, beside the heading rather than
+   * above the grid: it is the one action on this screen, it should not
+   * move when somebody makes their second companion, and a full-width
+   * button between the title and the tiles pushed the companions
+   * themselves below the fold.
    * ---------------------------------------------------------------- */
   return (
-    <section className="flex flex-col gap-5">
-      <PageHeader
-        eyebrow="My AI"
-        title="Your companions"
-        subtitle="Only you can see these. Tap one for her photos."
-      />
+    <PageContainer>
+      <div className="flex items-start justify-between gap-3">
+        <PageHeader
+          eyebrow="My AI"
+          title="Your companions"
+          subtitle="Only you can see these."
+        />
+        <button
+          type="button"
+          onClick={() => setCreatingAnother(true)}
+          className="flex shrink-0 items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-sm font-semibold text-white transition-colors hover:bg-rose-500"
+        >
+          <MyAiIcon className="h-4 w-4" />
+          Create New
+        </button>
+      </div>
 
       {notice && (
         <p className="rounded-lg border border-zinc-800 bg-zinc-900/60 px-3 py-2 text-xs text-zinc-400">
@@ -415,27 +265,15 @@ export default function MyAiPage() {
         </p>
       )}
 
-      {/* At the TOP, where the screenshot puts it: making another is the
-          thing people come back for, and burying it under a scroll of
-          full-height cards hides it behind however many they already have. */}
-      <button
-        type="button"
-        onClick={() => setCreatingAnother(true)}
-        className="flex items-center justify-center gap-2 rounded-xl bg-rose-600 px-5 py-4 text-base font-semibold text-white transition-colors hover:bg-rose-500"
-      >
-        <MyAiIcon className="h-5 w-5" />
-        Create new AI
-      </button>
-
-      <div className="flex flex-col gap-5">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         {companions.map((companion) => (
-          <CompanionCard key={companion.id} companion={companion} clock={clock} />
+          <CompanionTile key={companion.id} companion={companion} clock={clock} />
         ))}
       </div>
 
       <Link to="/characters" className="text-center text-sm text-zinc-400 transition-colors hover:text-zinc-200">
         Browse everyone else
       </Link>
-    </section>
+    </PageContainer>
   );
 }

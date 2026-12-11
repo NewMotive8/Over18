@@ -161,12 +161,20 @@ describe('her portrait is fetched from the API, not the web host', () => {
    * through `absoluteMediaUrl` for exactly this reason, and the one new
    * surface that forgot is the one that broke.
    */
-  it('the My AI card puts her through absoluteMediaUrl', () => {
-    const page = readFileSync(new URL('../pages/MyAiPage.tsx', import.meta.url), 'utf8');
-    expect(page).toContain("import { absoluteMediaUrl } from '../lib/media'");
-    expect(page).toContain('src={absoluteMediaUrl(companion.imageUrl)}');
+  it('every surface that shows her puts her through absoluteMediaUrl', () => {
+    // The grid tile and her own page: the two places her picture is addressed.
+    const tile = readFileSync(
+      new URL('../components/my-ai/CompanionTile.tsx', import.meta.url),
+      'utf8',
+    );
+    expect(tile).toContain("import { absoluteMediaUrl } from '../../lib/media'");
+    expect(tile).toContain('src={absoluteMediaUrl(companion.imageUrl)}');
+
+    const her = readFileSync(new URL('../pages/MyAiCompanionPage.tsx', import.meta.url), 'utf8');
+    expect(her).toContain('absoluteMediaUrl(companion.imageUrl)');
+
     // Never the bare path, which is what resolved against the wrong origin.
-    expect(page).not.toContain('src={companion.imageUrl}');
+    for (const source of [tile, her]) expect(source).not.toContain('src={companion.imageUrl}');
   });
 
   it('the helper keeps an /api/ path pointed at the API', () => {
@@ -387,10 +395,18 @@ describe('asking for another photo of her', () => {
     expect(myAiPhotoProblems({ prompt: 'ok then' })).toContain('style');
   });
 
+  /*
+   * ONE AT A TIME, SAID RATHER THAN ENFORCED BY A DEAD BUTTON.
+   *
+   * The guard moved with the control: there is no "New photo" button any more,
+   * there is a + Add tab. Opening it while a render is running shows what is
+   * happening instead of a wardrobe whose Create the server would refuse.
+   */
   it('makes one at a time, and says so while one is running', () => {
     const page = readFileSync(new URL('../pages/MyAiCompanionPage.tsx', import.meta.url), 'utf8');
-    expect(page).toContain("? 'A photo is being made…'");
-    expect(page).toContain('disabled={busy}');
+    expect(page).toContain("'A photo is being made. You can add another as soon as it lands.'");
+    // The wardrobe is behind the check, not beside it.
+    expect(page).toMatch(/tab === 'add' \? \(\s*\n\s*busy \? \(/);
   });
 
   /*
@@ -406,7 +422,8 @@ describe('asking for another photo of her', () => {
     const page = readFileSync(new URL('../pages/MyAiCompanionPage.tsx', import.meta.url), 'utf8');
     expect(page).toContain("const portraitPending = companion.portraitStatus === 'pending';");
     expect(page).toContain('const busy = portraitPending ||');
-    expect(page).toContain("'Her first photo is being made…'");
+    // Her own render is named as the reason, not lumped in with a photograph.
+    expect(page).toContain('Her first photo lands in about a minute.');
   });
 });
 
@@ -414,53 +431,53 @@ describe('nothing crops her face', () => {
   /*
    * REPORTED FROM THE LIVE FEED: "we cut the head of the characters."
    *
-   * The frames were `aspect-[3/4]` with `object-cover`, and the provider
-   * returns 720x1280 — 9:16. A taller picture poured into a shorter box is
-   * cropped top and bottom in equal measure, and the top of a portrait is
-   * somebody's head. The picture now sets its own height on both surfaces,
-   * so nothing is cropped whatever ratio comes back.
+   * The frames were `aspect-[3/4]` with `object-cover`, the provider returns
+   * 720x1280 (9:16), and a taller picture poured into a shorter box is cropped
+   * top AND bottom in equal measure. The top of a portrait is somebody's head.
+   *
+   * ── WHY THE RULE IS NOT "NEVER CROP" ANY MORE ────────────────────────────
+   *
+   * It was, for a while, because the feed was a stack of full-bleed cards and
+   * a picture there could simply set its own height. The feed is now the same
+   * 3:4 grid Favourites uses, and uniform tiles of a 9:16 render CANNOT all
+   * show the whole picture -- that is what makes a grid a grid.
+   *
+   * So the rule is the one that actually prevents the reported defect, and it
+   * is now enforced everywhere rather than in one component: a cover-crop of a
+   * companion's picture is ANCHORED TO THE TOP. What goes is her feet. The
+   * whole photograph is never more than a tap away, in a viewer that contains
+   * it rather than covering it.
    */
-  const surfaces = ['../pages/MyAiPage.tsx', '../pages/MyAiCompanionPage.tsx'];
+  const surfaces = [
+    '../pages/MyAiPage.tsx',
+    '../pages/MyAiCompanionPage.tsx',
+    '../components/my-ai/CompanionTile.tsx',
+    '../components/my-ai/PhotoGrid.tsx',
+  ];
 
-  it('never covers a companion picture into a fixed frame', () => {
+  it('never crops a companion picture from the centre, on any surface', () => {
     for (const rel of surfaces) {
-      const page = readFileSync(new URL(rel, import.meta.url), 'utf8');
-      // The class, not the word: both files explain the fix in a comment.
-      expect(page, rel).not.toMatch(/className="[^"]*object-cover/);
+      const source = readFileSync(new URL(rel, import.meta.url), 'utf8');
+      // A bare `object-cover` IS the centred crop that cut heads.
+      expect(source, rel).not.toMatch(/className="[^"]*object-cover(?! object-top)/);
     }
   });
 
-  it('lets the picture set the height in the feed', () => {
-    // The feed is still full-bleed: a picture there sets its own height.
-    const page = readFileSync(new URL('../pages/MyAiPage.tsx', import.meta.url), 'utf8');
-    expect(page).toContain('className="block w-full"');
+  it('anchors the grid and the tile to the top, so a face is never what goes', () => {
+    for (const rel of ['../components/my-ai/CompanionTile.tsx', '../components/my-ai/PhotoGrid.tsx']) {
+      const source = readFileSync(new URL(rel, import.meta.url), 'utf8');
+      expect(source, rel).toMatch(/className="[^"]*object-cover object-top/);
+    }
   });
 
-  it('keeps a shape only where there is no picture yet', () => {
-    // The creating placeholder has no intrinsic size, so it still needs one.
-    const page = readFileSync(new URL('../pages/MyAiPage.tsx', import.meta.url), 'utf8');
-    expect(page).toContain('relative aspect-[3/4] w-full');
-  });
-
-  /*
-   * ── THE GRID IS THE ONE PLACE ANYTHING IS TRIMMED ─────────────────────────
-   *
-   * A gallery of uniform tiles is what was asked for, and uniform tiles of a
-   * 9:16 render cannot all show the whole picture. So the trim is allowed in
-   * the tile and ANCHORED TO THE TOP -- what goes is her feet, never her
-   * face, which is what the original report was about.
-   *
-   * And the whole photograph is never more than one tap away: the viewer
-   * contains it rather than covering it.
-   */
-  it('anchors the only crop to the top, so a face is never what goes', () => {
-    const grid = readFileSync(
-      new URL('../components/my-ai/PhotoGrid.tsx', import.meta.url),
+  it('keeps a shape on the tile, so a companion still being drawn holds her place', () => {
+    // The placeholder has no intrinsic size, and a tile that collapsed while
+    // she was being made would reflow the whole grid when she landed.
+    const tile = readFileSync(
+      new URL('../components/my-ai/CompanionTile.tsx', import.meta.url),
       'utf8',
     );
-    expect(grid).toMatch(/className="[^"]*object-cover object-top/);
-    // Never a bare `object-cover`: that is the centred crop that cut heads.
-    expect(grid).not.toMatch(/className="[^"]*object-cover(?! object-top)/);
+    expect(tile).toContain('aspect-[3/4]');
   });
 
   it('shows the photograph whole in the viewer, at whatever ratio came back', () => {
@@ -515,9 +532,15 @@ describe('nobody waits on a blank screen while she is made', () => {
    * companion whose picture failed would be polled for until the tab closed.
    */
   it('tells a developing photograph apart from one that will never arrive', () => {
-    const source = page();
+    // On the tile now, which is where a companion on the list is drawn.
+    const source = readFileSync(
+      new URL('../components/my-ai/CompanionTile.tsx', import.meta.url),
+      'utf8',
+    );
     expect(source).toContain("companion.portraitStatus === 'pending' ?");
-    expect(source).toContain("label={companion.status === 'ready' ? 'Her photo is developing' : 'Creating…'}");
+    expect(source).toContain(
+      "label={companion.status === 'ready' ? 'Her photo is developing' : 'Creating…'}",
+    );
     expect(source).toContain('No photo yet');
   });
 });
