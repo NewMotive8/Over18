@@ -31,6 +31,7 @@ export default function ProfileHero({
   onOpen,
   topRight,
   badge = 'vip',
+  imageFocal = 'center',
   placeholder,
 }: {
   items: CharacterMediaItem[];
@@ -44,6 +45,12 @@ export default function ProfileHero({
   topRight?: ReactNode;
   /** What the pill beside her name says. See `IdentityBadge`. */
   badge?: IdentityBadgeKind;
+  /**
+   * Where a STILL image's crop is anchored. `center` (the default, and what
+   * every catalogue profile uses) or `upper`, for a full-length portrait whose
+   * subject's head is near the top. Clips always anchor upper.
+   */
+  imageFocal?: 'center' | 'upper';
   /**
    * Shown in the media frame when there are no items at all.
    *
@@ -107,8 +114,20 @@ export default function ProfileHero({
               where heads were being cut, and why `contain` was used before.
               `focal="upper"` anchors near the top instead (the same anchor
               Home uses), so almost all of the crop comes off the bottom.
+
+              A STILL KEPT THE CENTRE ANCHOR, and that was right while every
+              still here was a catalogue poster framed for it. It is not right
+              for a My AI companion: her portrait is a 9:16 provider render of
+              a whole person, so the centre anchor takes her head off exactly
+              as it did from the clips. `imageFocal` lets the page say which it
+              has. The default is unchanged, so no catalogue profile moves.
             */}
-            <HeroMedia media={item.media} alt={name} fit="cover" focal={item.media.kind === 'video' ? 'upper' : 'center'} />
+            <HeroMedia
+              media={item.media}
+              alt={name}
+              fit="cover"
+              focal={item.media.kind === 'video' ? 'upper' : imageFocal}
+            />
           </button>
         ))}
       </div>

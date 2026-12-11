@@ -463,6 +463,20 @@ describe('nothing crops her face', () => {
     }
   });
 
+  /*
+   * THE HERO IS THE THIRD PLACE SHE IS CROPPED, and it was missed the first
+   * time: the profile hero reaches `object-position` through `HeroMedia`'s
+   * `focal` prop rather than a class, so the class-level guards above never
+   * saw it. Its frame is 4/5 and her portrait is 9:16, and the centre anchor
+   * it used for stills took the surplus half off the top -- which is her head.
+   *
+   * Found on staging, on a companion created a minute earlier.
+   */
+  it('anchors her hero to the top too, which no class-level check would catch', () => {
+    expect(readFileSync(new URL('../pages/MyAiCompanionPage.tsx', import.meta.url), 'utf8'))
+      .toContain('imageFocal="upper"');
+  });
+
   it('anchors the grid and the tile to the top, so a face is never what goes', () => {
     for (const rel of ['../components/my-ai/CompanionTile.tsx', '../components/my-ai/PhotoGrid.tsx']) {
       const source = readFileSync(new URL(rel, import.meta.url), 'utf8');

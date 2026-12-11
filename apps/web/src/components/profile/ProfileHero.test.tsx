@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ProfileHero from './ProfileHero';
-import { characterHeaderItems, type CharacterClipRef } from '../../lib/media';
+import {
+  characterHeaderItems,
+  type CharacterClipRef,
+  type CharacterMediaItem,
+} from '../../lib/media';
 import type { PublicCharacter } from '@over18/shared';
 
 /**
@@ -180,5 +184,69 @@ describe('the header offers only controls that work', () => {
 
   it('keeps Back, which does work', () => {
     expect(markup()).toContain('aria-label="Back"');
+  });
+});
+
+/**
+ * ── A PROFILE WITH NO MEDIA AT ALL ──────────────────────────────────────────
+ *
+ * A catalogue character always has something to show. A companion from My AI
+ * has nothing for about a minute after she is created, and that minute is the
+ * one every new companion passes through -- so an empty hero is not an edge
+ * case there, it is the first thing the person sees.
+ *
+ * Without a placeholder the scroller has no children and the frame collapses
+ * to a strip of gradient with a Back button floating in it. The frame, the
+ * controls and her name all still belong on screen; only the picture is late.
+ */
+describe('a hero with nothing to show yet', () => {
+  it('keeps the frame, the controls and her identity', () => {
+    const html = renderToStaticMarkup(
+      <ProfileHero
+        items={[]}
+        name="Nadia"
+        age={23}
+        badge="private"
+        placeholder={<div>Her photo is developing</div>}
+        onBack={() => {}}
+        onOpen={() => {}}
+      />,
+    );
+
+    expect(html).toContain('Her photo is developing');
+    // The frame still has its shape, so nothing below it jumps when she lands.
+    expect(html).toContain('aspect-[4/5]');
+    // And she is still named, with Back still reachable.
+    expect(html).toContain('Nadia');
+    expect(html).toContain('23');
+    expect(html).toContain('Back');
+  });
+
+  it('shows no placeholder once she has a picture', () => {
+    const html = renderToStaticMarkup(
+      <ProfileHero
+        items={characterHeaderItems(character(), [clip('a1', 'image')])}
+        name="Nadia"
+        age={23}
+        placeholder={<div>Her photo is developing</div>}
+        onBack={() => {}}
+        onOpen={() => {}}
+      />,
+    );
+    expect(html).not.toContain('Her photo is developing');
+  });
+
+  it('says Private instead of VIP when asked, and VIP by default', () => {
+    const base = {
+      items: [] as CharacterMediaItem[],
+      name: 'Nadia',
+      age: 23,
+      onBack: () => {},
+      onOpen: () => {},
+    };
+    expect(renderToStaticMarkup(<ProfileHero {...base} badge="private" />)).toContain('Private');
+    expect(renderToStaticMarkup(<ProfileHero {...base} badge="private" />)).not.toContain('VIP');
+    // Unchanged for every catalogue character, which passes no badge at all.
+    expect(renderToStaticMarkup(<ProfileHero {...base} />)).toContain('VIP');
   });
 });

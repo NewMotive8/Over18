@@ -387,6 +387,13 @@ export default function MyAiCompanionPage() {
           avatarPoster={profileSrc}
           /* Not VIP: the fact worth carrying about her is that she is theirs alone. */
           badge="private"
+          /*
+           * Every photograph of her is a 9:16 full-length render, and this
+           * frame is 4/5. The centre anchor takes the surplus half off the
+           * top, which is her head -- the same defect the grid's `object-top`
+           * exists to prevent. Anchor it high and the loss is her feet.
+           */
+          imageFocal="upper"
           placeholder={
             portraitPending ? (
               <CreatingPortrait
