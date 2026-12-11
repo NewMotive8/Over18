@@ -13,6 +13,7 @@ import { absoluteMediaUrl, type CharacterMediaItem } from '../lib/media';
 import {
   PHOTO_ALREADY_IN_FLIGHT,
   landedPhoto,
+  stillSettling,
   stopWatchingRender,
   watchRender,
   watchedRender,
@@ -230,9 +231,31 @@ export default function MyAiCompanionPage() {
    * and watches `portraitStatus` as well as the photographs.
    */
   useEffect(() => {
-    const stillGoing =
-      companion?.portraitStatus === 'pending' ||
-      (photos?.some((p) => p.status === 'generating') ?? false);
+    /*
+     * `canAddPhotos` IS A THIRD THING, and leaving it out stalled the sheet.
+     *
+     * Her portrait is downloaded first and `portrait_status` goes `ready`
+     * there. The id that lets her be photographed is minted afterwards, by the
+     * provider save. So there is a window -- about twenty seconds -- where she
+     * is `ready`, no photograph is generating, and she still cannot be given
+     * one. Both of the old conditions are false in that window, so no poll was
+     * ever scheduled, and the one thing still due to change never arrived.
+     *
+     * The offer sheet reads exactly that field to decide whether its button
+     * works. A customer who waited on the sheet rather than reloading watched
+     * "Finishing her off..." sit there against a live offer, for ever.
+     *
+     * Polling while she cannot be photographed closes it. When the provider
+     * save FAILS the field stays false for good -- that is deliberate and
+     * documented in `my-ai-service` -- so this would poll on. It cannot run
+     * away: `POLL_MAX_ATTEMPTS` ends it after five minutes, the same bound
+     * every other stuck job here gets.
+     */
+    const stillGoing = stillSettling({
+      portraitStatus: companion?.portraitStatus,
+      canAddPhotos: companion?.canAddPhotos,
+      photoStatuses: photos?.map((p) => p.status),
+    });
     if (!stillGoing) return;
 
     let attempts = 0;
@@ -253,7 +276,7 @@ export default function MyAiCompanionPage() {
     };
     timer = window.setTimeout(tick, POLL_INTERVAL_MS);
     return () => window.clearTimeout(timer);
-  }, [load, companion?.portraitStatus, photos]);
+  }, [load, companion?.portraitStatus, companion?.canAddPhotos, photos]);
 
   /**
    * Ask for a photograph of her, from whichever surface asked.

@@ -8,7 +8,7 @@ import {
   outfitSetting,
 } from '@over18/shared';
 import { galleryOrder } from '../components/my-ai/PhotoGrid';
-import { landedPhoto } from './myAiRender';
+import { landedPhoto, stillSettling } from './myAiRender';
 import type { MyAiPhoto } from '@over18/shared';
 
 /**
@@ -682,4 +682,38 @@ describe('the shell watcher and her own screens never both announce', () => {
     expect(store).toContain('if (companionId !== undefined && watched.companionId !== companionId) return;');
   });
 });
-
+
+/*
+ * THE STALL. She is `ready`, nothing is generating, and the provider id that
+ * lets her be photographed has not been minted yet. Both of the conditions
+ * the page used to poll on are false in that window, so it stopped polling
+ * and the offer sheet's button stayed dead against a live offer until the
+ * customer reloaded. Measured on staging: stuck for at least ninety seconds.
+ */
+describe('stillSettling', () => {
+  it('keeps polling while she cannot be photographed yet', () => {
+    expect(
+      stillSettling({ portraitStatus: 'ready', canAddPhotos: false, photoStatuses: [] }),
+    ).toBe(true);
+  });
+
+  it('keeps polling while her portrait is still being drawn', () => {
+    expect(stillSettling({ portraitStatus: 'pending', canAddPhotos: false })).toBe(true);
+  });
+
+  it('keeps polling while a photograph is generating', () => {
+    expect(
+      stillSettling({ portraitStatus: 'ready', canAddPhotos: true, photoStatuses: ['ready', 'generating'] }),
+    ).toBe(true);
+  });
+
+  it('stops once she is ready, photographable and nothing is in flight', () => {
+    expect(
+      stillSettling({ portraitStatus: 'ready', canAddPhotos: true, photoStatuses: ['ready'] }),
+    ).toBe(false);
+  });
+
+  it('does not poll for ever on a record it has not read yet', () => {
+    expect(stillSettling({})).toBe(false);
+  });
+});

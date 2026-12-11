@@ -163,3 +163,32 @@ export const PHOTO_ALREADY_IN_FLIGHT: MyAiPhotoAttempt = {
   message: null,
   needsCredits: false,
 };
+
+/**
+ * Is anything on her record still due to change, so the page should keep
+ * polling?
+ *
+ * Three separate things, and the third was missing once, which stalled the
+ * offer sheet. Her portrait is downloaded first and `portraitStatus` goes
+ * `ready` at that moment. The provider id that lets her be PHOTOGRAPHED is
+ * minted afterwards, by the save that follows. In the window between the two
+ * she is ready, nothing is generating, and she still cannot be given a
+ * photograph -- so a poll that watched only the first two stopped exactly
+ * where the one remaining change was still coming.
+ *
+ * The offer sheet reads `canAddPhotos` to decide whether its button works, so
+ * that window was a live offer behind a dead button until the page reloaded.
+ *
+ * When the provider save fails for good, `canAddPhotos` stays false and this
+ * keeps returning true. That is intended: the caller caps its attempts, and a
+ * bounded wait is the right answer to a thing that may still arrive.
+ */
+export function stillSettling(input: {
+  portraitStatus?: string | null;
+  canAddPhotos?: boolean | null;
+  photoStatuses?: readonly string[];
+}): boolean {
+  if (input.portraitStatus === 'pending') return true;
+  if (input.canAddPhotos === false) return true;
+  return (input.photoStatuses ?? []).some((s) => s === 'generating');
+}
