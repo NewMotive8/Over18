@@ -3,6 +3,7 @@ import { Link, Outlet, useLocation, useNavigationType } from 'react-router-dom';
 import AgeGate from './AgeGate';
 import CreditsPill from './CreditsPill';
 import MobileNavigation from './MobileNavigation';
+import RenderWatcher from './my-ai/RenderWatcher';
 import DesktopHeader from './nav/DesktopHeader';
 import LobbyActions, { focusLobbySearch } from './lobby/LobbyActions';
 import SiteFooter from './SiteFooter';
@@ -301,6 +302,17 @@ export default function AppShell() {
       <div className={`sticky bottom-0 z-10 mx-auto w-full max-w-lg lg:hidden ${hideNavOnPhone ? 'hidden' : ''}`}>
         <MobileNavigation />
       </div>
+
+      {/*
+        A WARDROBE PHOTOGRAPH THAT IS STILL BEING MADE, WATCHED FROM THE SHELL.
+
+        The customer is told they can carry on chatting while a render runs, so
+        the thing that notices it landing cannot live on the page they were
+        told to leave. Renders nothing -- and asks for nothing -- unless a
+        render is actually in flight, and stands down on her own page, which
+        polls her gallery itself. See `RenderWatcher`.
+      */}
+      <RenderWatcher />
     </div>
   );
 }

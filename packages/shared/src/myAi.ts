@@ -775,6 +775,48 @@ export function formatCountdown(ms: number): string {
 }
 
 /**
+ * HOW LONG HER OFFER RUNS, IN WORDS, WORKED OUT FROM HER OWN GRANT.
+ *
+ * "Available for 24 hours" is a term an operator configured, not a fact about
+ * the product -- `welcome_wardrobe.durationMinutes` in the live ruleset. Set it
+ * to six hours and this sentence has to follow, with no deploy. So it is
+ * measured, never written down: the window is the distance between the instant
+ * she was made and the instant her offer expires, both of which travel on her
+ * own row.
+ *
+ * ── WHY IT SNAPS ────────────────────────────────────────────────────────────
+ *
+ * The grant is stamped when the provider finishes saving her, which is some
+ * seconds after her row was inserted -- so the measurement is the configured
+ * window PLUS a lag of under a minute or two. Read literally, a 30-minute
+ * offer would advertise "31 minutes", which is a strange thing for a screen to
+ * say and a worse thing for support to explain. Hours are therefore accepted
+ * only when the measurement lands within two minutes of a whole number of
+ * them, and minute-sized windows are snapped to the nearest five.
+ *
+ * Returns null when there is nothing honest to say -- an unparseable instant,
+ * or an expiry that is not after the start. The caller omits the sentence
+ * rather than printing "Available for 0 hours".
+ */
+export function offerWindowLabel(expiresAt: string, grantedAfter: string): string | null {
+  const ends = Date.parse(expiresAt);
+  const starts = Date.parse(grantedAfter);
+  if (!Number.isFinite(ends) || !Number.isFinite(starts) || ends <= starts) return null;
+
+  const minutes = (ends - starts) / 60_000;
+  const hours = Math.round(minutes / 60);
+  if (hours >= 1 && Math.abs(minutes - hours * 60) <= 2) {
+    // Whole days read as days: "72 hours" is a number somebody has to divide.
+    if (hours >= 48 && hours % 24 === 0) return `${hours / 24} days`;
+    return `${hours} ${hours === 1 ? 'hour' : 'hours'}`;
+  }
+  // Under ten minutes, the lag is the only thing rounding could add, so it is
+  // cut rather than rounded up.
+  const mins = minutes < 10 ? Math.max(1, Math.floor(minutes)) : Math.round(minutes / 5) * 5;
+  return `${mins} ${mins === 1 ? 'minute' : 'minutes'}`;
+}
+
+/**
  * Whether her welcome offer is still worth something.
  *
  * The server already withholds `offer` once it is spent or gone, so this is

@@ -44,7 +44,11 @@ export default function PhotoReadyToast({
       )}
       <div className="min-w-0 flex-1">
         <p className="text-sm font-semibold text-zinc-100">New photo is ready</p>
-        <p className="truncate text-xs text-zinc-400">Saved to {name}&apos;s gallery</p>
+        {/* Her name, where it is known. The shell's watcher reads it from the
+            render it was handed, which a storage miss can leave empty. */}
+        <p className="truncate text-xs text-zinc-400">
+          {name ? `Saved to ${name}'s gallery` : 'Saved to her gallery'}
+        </p>
       </div>
       <button
         type="button"

@@ -652,6 +652,7 @@ export {
   serverClockFrom,
   msUntil,
   formatCountdown,
+  offerWindowLabel,
   offerOpen,
   myAiDraftProblems,
   myAiPhotoProblems,

@@ -26,13 +26,10 @@ export default function OutfitPicker({
   balance,
   msLeft,
   busy,
-  initialOutfit,
   onCancel,
   onCreate,
 }: {
   companion: MyAiCompanion;
-  /** The outfit tapped in the invitation, if the picker was opened from it. */
-  initialOutfit?: string | null;
   /** Spendable Credits, or null while unknown. */
   balance: number | null;
   /** Milliseconds left on her offer, or null when she has none. */
@@ -42,15 +39,12 @@ export default function OutfitPicker({
   onCreate: (outfit: string) => void;
 }) {
   /*
-   * Opened from the invitation, it opens ON THE OUTFIT THAT WAS TAPPED.
-   * Landing on a different garment from the one somebody just chose is how an
-   * offer gets spent on a photograph nobody asked for.
+   * THE WARDROBE IS NOW ONLY EVER OPENED COLD. The invitation used to hand it
+   * a preselected outfit, because it took somebody's tap and then asked them
+   * again; it renders on its own tap instead, so there is no choice in flight
+   * for this screen to inherit.
    */
-  const [outfit, setOutfit] = useState<string>(
-    initialOutfit && MY_AI_OUTFITS.some((o) => o.id === initialOutfit)
-      ? initialOutfit
-      : MY_AI_OUTFITS[0].id,
-  );
+  const [outfit, setOutfit] = useState<string>(MY_AI_OUTFITS[0].id);
   const chosen = MY_AI_OUTFITS.find((o) => o.id === outfit) ?? MY_AI_OUTFITS[0];
 
   const offerOpen = msLeft !== null && msLeft > 0 && companion.offer !== null;

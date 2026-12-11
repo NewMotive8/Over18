@@ -9,6 +9,14 @@ import {
 } from '@over18/shared';
 import { ApiRequestError, myAiApi } from '../lib/api';
 import { absoluteMediaUrl, type CharacterMediaItem } from '../lib/media';
+import {
+  PHOTO_ALREADY_IN_FLIGHT,
+  landedPhoto,
+  stopWatchingRender,
+  watchRender,
+  watchedRender,
+  type MyAiPhotoAttempt,
+} from '../lib/myAiRender';
 import { useCustomerEconomy } from '../lib/customerEconomy.adapter';
 import CreatingPortrait from '../components/my-ai/CreatingPortrait';
 import CreditsPill from '../components/CreditsPill';
@@ -93,8 +101,6 @@ export default function MyAiCompanionPage() {
    * again on every visit, and read once on mount rather than on every render.
    */
   const [dressPrompt, setDressPrompt] = useState(() => !wasDressPromptDismissed(id));
-  /** Preselected in the composer when the invitation was taken. */
-  const [pickedOutfit, setPickedOutfit] = useState<string | null>(null);
   const [deletingPhoto, setDeletingPhoto] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   /** Which photograph the full-screen viewer is on, or null when it is shut. */
@@ -117,6 +123,19 @@ export default function MyAiCompanionPage() {
     economy.status === 'ready' && economy.overview.commercial.wallet.available
       ? economy.overview.commercial.wallet.value.spendable
       : null;
+
+  /**
+   * A REQUEST FOR A PHOTOGRAPH IS IN FLIGHT.
+   *
+   * A ref, not `starting`, because state is one render behind: two taps inside
+   * a single frame both read `starting === false` and both send. This is the
+   * tap that spends money, so the brake has to be synchronous.
+   *
+   * It is not the only one -- the server refuses a second render per account
+   * with 409 `already_generating`, and does it BEFORE charging anything -- but
+   * a request that was never sent cannot be the one that wins a race.
+   */
+  const creating = useRef(false);
 
   /** Set on unmount so a poll in flight cannot update a dead component. */
   const live = useRef(true);
@@ -152,14 +171,25 @@ export default function MyAiCompanionPage() {
      * one place it can be noticed without guessing.
      */
     setPhotos((before) => {
-      if (before) {
-        const was = new Map(before.map((p) => [p.id, p.status]));
-        const landed = gallery.photos.find((p) => p.status === 'ready' && was.get(p.id) === 'generating');
-        if (landed) setArrived(landed);
-      }
+      const landed = landedPhoto(before, gallery.photos);
+      if (landed) setArrived(landed);
       return gallery.photos;
     });
-    return;
+
+    /*
+     * ── WHILE THIS PAGE IS OPEN, THIS PAGE IS THE NOTIFIER ──────────────────
+     *
+     * The shell's watcher exists for the customer who took us at our word and
+     * went to talk to her. It must not also announce a photograph that has
+     * just appeared in the grid they are looking at -- so once the render it
+     * was holding has settled HERE, the slot is released and nothing is
+     * announced twice. Released on failure too: her page shows that in place.
+     */
+    const watching = watchedRender();
+    if (watching !== null && watching.companionId === id) {
+      const mine = gallery.photos.find((p) => p.id === watching.photoId);
+      if (mine === undefined || mine.status !== 'generating') stopWatchingRender(id);
+    }
   }, [id]);
 
   useEffect(() => {
@@ -209,12 +239,44 @@ export default function MyAiCompanionPage() {
     return () => window.clearTimeout(timer);
   }, [load, companion?.portraitStatus, photos]);
 
-  const createPhoto = async (input: { prompt?: string; style: string; outfit?: string }) => {
+  /**
+   * Ask for a photograph of her, from whichever surface asked.
+   *
+   * ── IT ANSWERS, RATHER THAN ONLY SETTING A NOTICE ─────────────────────────
+   *
+   * The wardrobe and the composer are IN the page, so the page's own notice is
+   * where a refusal belongs. The invitation sheet is over the top of it behind
+   * a backdrop, where that notice cannot be read — so the outcome is returned
+   * as well, and the sheet shows it where the customer is actually looking.
+   *
+   * ── A FAILED RENDER COSTS NOTHING ─────────────────────────────────────────
+   *
+   * Nothing is settled here, and deliberately so. The server reserves Credits
+   * at acceptance and captures them only when the photograph arrives, and a
+   * promotional photograph that fails goes back on her remaining count without
+   * moving the expiry — so the offer reappears with the time it had left
+   * rather than with a fresh day. See `my-ai-charging.ts`. The browser's job
+   * is to not start a render twice, which is what `creating` is for.
+   */
+  const createPhoto = async (input: {
+    prompt?: string;
+    style: string;
+    outfit?: string;
+  }): Promise<MyAiPhotoAttempt> => {
+    if (creating.current) return PHOTO_ALREADY_IN_FLIGHT;
+    creating.current = true;
     setStarting(true);
     setNotice(null);
     setNoticeNeedsCredits(false);
     try {
-      await myAiApi.createPhoto(id, input);
+      const { photo } = await myAiApi.createPhoto(id, input);
+      /*
+       * ACCEPTED, AND FROM HERE IT OUTLIVES THIS SCREEN. Handed to the shell's
+       * watcher by id, so the customer who goes off to chat — which is exactly
+       * what they were invited to do — is told when it lands. Her page
+       * releases that slot again as soon as it sees the render settle.
+       */
+      watchRender({ companionId: id, name: companion?.name ?? '', photoId: photo.id });
       // Re-read rather than splicing the new one in: the gallery's order is
       // the server's, and guessing it here is how the two drift apart.
       await load();
@@ -224,18 +286,23 @@ export default function MyAiCompanionPage() {
       /*
        * The invitation has been taken, so it stops inviting — and it stays
        * gone on the next visit, not just this one. Someone who has dressed
-       * her once knows the wardrobe is there.
+       * her once knows the wardrobe is there. This is also what closes the
+       * sheet: the render is running, and the sheet's job is done.
        */
       setDressPrompt(false);
       rememberDressPromptDismissed(id);
+      return { ok: true };
     } catch (err) {
-      setNoticeNeedsCredits(err instanceof ApiRequestError && err.code === 'insufficient_credits');
-      setNotice(
+      const needsCredits = err instanceof ApiRequestError && err.code === 'insufficient_credits';
+      const message =
         err instanceof ApiRequestError
           ? err.message
-          : 'We could not start that photo. Please try again.',
-      );
+          : 'We could not start that photo. Please try again.';
+      setNoticeNeedsCredits(needsCredits);
+      setNotice(message);
+      return { ok: false, message, needsCredits };
     } finally {
+      creating.current = false;
       setStarting(false);
     }
   };
@@ -463,17 +530,33 @@ export default function MyAiCompanionPage() {
         {dressPrompt && tab === 'gallery' && photos.filter((p) => !p.isReference).length === 0 && (
           <IntroOfferPopup
             companion={companion}
-            msLeft={msLeft}
+            /* The sheet runs its own second-by-second clock: see its header. */
+            clock={clock}
+            /* So the sheet can price the button rather than discover it. */
+            balance={balance}
+            /*
+             * Her opening portrait is usually still being drawn when this
+             * opens, and it is a provider render that is not a row in her
+             * gallery. The sheet renders on the spot now, so it has to know.
+             */
+            renderInProgress={busy}
             busy={starting}
-            onPick={(outfit) => {
-              /*
-               * Into the picker with it chosen, NOT straight into a render. The
-               * offer is spent once; spending it on one tap with no confirmation
-               * is how somebody ends up with a photograph they did not choose.
-               */
-              setPickedOutfit(outfit);
-              setTab('add');
-            }}
+            /*
+             * STRAIGHT INTO THE RENDER, which is the point of the sheet.
+             *
+             * It used to open the wardrobe with the outfit preselected, on the
+             * grounds that one tap with no confirmation is how somebody ends up
+             * with a photograph they did not choose. The sheet answers that
+             * objection itself now: the outfit is visibly selected and the
+             * price is on the button before it is pressed, so a second screen
+             * asking the same question only stands between somebody and the
+             * thing we just told them was one tap away.
+             *
+             * `createPhoto` closes the sheet on acceptance (it clears the
+             * invitation), leaves it open with the reason on refusal, and hands
+             * the running render to the shell's watcher.
+             */
+            onPick={(outfit) => createPhoto({ style: 'glam', outfit })}
             onDismiss={() => {
               /* Closing costs nothing: the offer lives on her record. */
               setDressPrompt(false);
@@ -495,11 +578,9 @@ export default function MyAiCompanionPage() {
             <PhotoComposer
               name={companion.name}
               busy={starting}
-              initialOutfit={pickedOutfit}
               onCancel={() => {
                 setDescribing(false);
                 setTab('gallery');
-                setPickedOutfit(null);
               }}
               onCreate={createPhoto}
             />
@@ -510,11 +591,7 @@ export default function MyAiCompanionPage() {
                 balance={balance}
                 msLeft={msLeft}
                 busy={starting}
-                initialOutfit={pickedOutfit}
-                onCancel={() => {
-                  setTab('gallery');
-                  setPickedOutfit(null);
-                }}
+                onCancel={() => setTab('gallery')}
                 onCreate={(outfit) => createPhoto({ style: 'glam', outfit })}
               />
               {/*
