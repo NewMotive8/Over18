@@ -67,15 +67,30 @@ export const MY_AI_HAIR_COLOURS = [
   { id: 'red', label: 'Red' },
 ] as const satisfies readonly MyAiOption[];
 
+/**
+ * ── EIGHT STYLES THE PROVIDER CAN ACTUALLY RENDER ───────────────────────────
+ *
+ * Every id here maps to a real OhAPI `hairLength` value, which is the only
+ * hair-shape field it has. The labels are deliberately descriptive -- "Long
+ * straight", not "Straight" -- because each one now names a specific thing
+ * the provider will draw, and the tile beside it shows that thing.
+ *
+ * `wavy`, `curly`, `ponytail` and `bun` were retired here: the first two were
+ * approximations and the last two have no equivalent at the provider in any
+ * form. They were asking for a length and then describing the style in prose,
+ * which reached one render and was never stored -- so the style vanished from
+ * every photograph taken afterwards. Companions created before the change
+ * keep their stored id; see the retired entries in `oh-mapping.ts`.
+ */
 export const MY_AI_HAIR_STYLES = [
-  { id: 'straight', label: 'Straight' },
-  { id: 'wavy', label: 'Wavy' },
-  { id: 'curly', label: 'Curly' },
+  { id: 'straight', label: 'Long straight' },
   { id: 'bob', label: 'Bob' },
   { id: 'pixie', label: 'Pixie' },
-  { id: 'ponytail', label: 'Ponytail' },
-  { id: 'braids', label: 'Braids' },
-  { id: 'bun', label: 'Bun' },
+  { id: 'braids', label: 'Short braids' },
+  { id: 'afro', label: 'Short afro' },
+  { id: 'shoulder', label: 'Shoulder length' },
+  { id: 'waist', label: 'Waist length' },
+  { id: 'shaggy', label: 'Shaggy layers' },
 ] as const satisfies readonly MyAiOption[];
 
 export const MY_AI_EYE_COLOURS = [
@@ -788,11 +803,22 @@ export function formatCountdown(ms: number): string {
  *
  * The grant is stamped when the provider finishes saving her, which is some
  * seconds after her row was inserted -- so the measurement is the configured
- * window PLUS a lag of under a minute or two. Read literally, a 30-minute
- * offer would advertise "31 minutes", which is a strange thing for a screen to
- * say and a worse thing for support to explain. Hours are therefore accepted
- * only when the measurement lands within two minutes of a whole number of
- * them, and minute-sized windows are snapped to the nearest five.
+ * window PLUS that lag. Measured at ~30 seconds (she is drawn in 15-19s and
+ * the save finishes a dozen-odd seconds later), but it is the provider's
+ * time, not ours, and a bad day is not bounded by a good one. Read literally,
+ * a 30-minute offer would advertise "31 minutes", which is a strange thing
+ * for a screen to say and a worse thing for support to explain.
+ *
+ * So hours are accepted when the measurement lands near a whole number of
+ * them, and the tolerance is PROPORTIONAL with an absolute floor:
+ *
+ *   max(2 minutes, 0.5% of the window)
+ *
+ * A day-long window absorbs a seven-minute save -- fourteen times the measured
+ * one -- while an hour-long window still only absorbs two minutes, so a
+ * genuinely odd configuration like 65 minutes is reported as 65 minutes rather
+ * than rounded into "1 hour". The floor matters more than the ratio: short
+ * windows are where an operator's exact number is most likely to be unusual.
  *
  * Returns null when there is nothing honest to say -- an unparseable instant,
  * or an expiry that is not after the start. The caller omits the sentence
@@ -805,7 +831,8 @@ export function offerWindowMinutes(expiresAt: string, grantedAfter: string): num
 
   const minutes = (ends - starts) / 60_000;
   const hours = Math.round(minutes / 60);
-  if (hours >= 1 && Math.abs(minutes - hours * 60) <= 2) return hours * 60;
+  const tolerance = Math.max(2, minutes * 0.005);
+  if (hours >= 1 && Math.abs(minutes - hours * 60) <= tolerance) return hours * 60;
   // Under ten minutes, the lag is the only thing rounding could add, so it is
   // cut rather than rounded up.
   return minutes < 10 ? Math.max(1, Math.floor(minutes)) : Math.round(minutes / 5) * 5;

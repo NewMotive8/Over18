@@ -44,23 +44,87 @@ interface OhFragment {
   personality?: string[];
   attitude?: string;
   relationshipStyle?: string;
-  /** Free prose appended to `additionalDescription`. MODERATED by the provider. */
-  description?: string;
+  /** Her status, so the provider stops inventing one that contradicts the dynamic. */
+  relationshipStatus?: string;
+  /** Paired to the ethnicity tile, because `ethnicity` alone does not set the skin. */
+  skinTone?: string;
+  /** Paired to the figure, because an unsent shape contradicts the build. */
+  bodyShape?: string;
+  /** Her nipple colour, paired to the skin tone rather than left to the provider. */
+  nippleColour?: string;
+  /*
+   * NO FREE-TEXT APPEARANCE CHANNEL, and both candidates were tried.
+   *
+   * `additionalDescription` reaches the reference render but is never stored,
+   * so a style written there is gone by the next photograph.
+   * `physicalCharacteristics` is stored, but the provider DISCARDS what we
+   * send and replaces it with `["Tattoos"]` -- measured on three saved
+   * characters. Neither can carry an appearance choice, so every attribute
+   * here is a structural field or it is not sent. See `docs/my-ai-oh-mapping-audit.md`.
+   */
   /** Free prose appended to `backstory`. */
   backstory?: string;
 }
 
 /**
- * OH requires a nationality and the wizard does not ask for one, so each
- * ethnicity carries a plausible default rather than the flow growing a step
- * nobody wants. It is a generation hint, not a claim about her.
+ * ── ETHNICITY CARRIES THE SKIN, AND THAT IS THE FIX ─────────────────────────
+ *
+ * `ethnicity` and `skinTone` are SEPARATE fields at OhAPI, and the picture
+ * renders from the skin, not from the label. Sending one without the other
+ * does not leave the skin unspecified — the provider fills it in, and what it
+ * invents contradicts the ethnicity. Measured on four live companions before
+ * this change: Black -> `Light Olive`, Latina -> `Mahogany`, Latina ->
+ * `Deep Tan`, Middle-Eastern -> `Latte`. Essentially a coin toss, which is
+ * how a Black companion arrived with light olive skin.
+ *
+ * The tones below are READ OFF THE WIZARD'S OWN REFERENCE TILES in
+ * `apps/web/public/create/realistic/ethnicity-<id>.jpg`, so the woman the
+ * customer tapped is the woman the provider is asked for. The Black tile is a
+ * warm medium-deep brown, so `Rich Brown` — not `Ebony` or `Espresso`, which
+ * are deeper than the picture she chose.
+ *
+ * `nippleColour` rides along for the same reason: left unsent it is invented,
+ * and an invented value that ignores the skin is the same defect one layer
+ * down.
+ *
+ * NATIONALITY IS NEUTRAL NOW, AND DELIBERATELY SO. It is required by the
+ * create schema, so it cannot simply be dropped. It used to vary by ethnicity
+ * -- Mexican, Lebanese, Japanese -- and the provider turned that into a home
+ * town nobody chose: Mexico City, Beirut. One neutral value for everyone is
+ * still an assignment, but it is a single intentional one rather than five
+ * invented biographies.
  */
 const ETHNICITY: Record<string, OhFragment> = {
-  white: { ethnicity: 'White', nationality: 'American' },
-  latina: { ethnicity: 'Latina', nationality: 'Mexican' },
-  black: { ethnicity: 'Black', nationality: 'American' },
-  mideast: { ethnicity: 'Middle-Eastern', nationality: 'Lebanese' },
-  asian: { ethnicity: 'Asian', nationality: 'Japanese' },
+  white: {
+    ethnicity: 'White',
+    nationality: 'American',
+    skinTone: 'Warm Ivory',
+    nippleColour: 'Light pink',
+  },
+  latina: {
+    ethnicity: 'Latina',
+    nationality: 'American',
+    skinTone: 'Golden Olive',
+    nippleColour: 'Dusky rose',
+  },
+  black: {
+    ethnicity: 'Black',
+    nationality: 'American',
+    skinTone: 'Rich Brown',
+    nippleColour: 'Deep brown',
+  },
+  mideast: {
+    ethnicity: 'Middle-Eastern',
+    nationality: 'American',
+    skinTone: 'Olive',
+    nippleColour: 'Dusky rose',
+  },
+  asian: {
+    ethnicity: 'Asian',
+    nationality: 'American',
+    skinTone: 'Light',
+    nippleColour: 'Light pink',
+  },
 };
 
 const EYE_COLOUR: Record<string, OhFragment> = {
@@ -79,33 +143,104 @@ const HAIR_COLOUR: Record<string, OhFragment> = {
 };
 
 /**
- * OhAPI HAS NO HAIR-STYLE FIELD. It has `hairLength` and `hairColour`, and
- * that is all — checked against the live schema, not assumed.
+ * ── EVERY STYLE IS A VALUE THE PROVIDER ACTUALLY STORES ─────────────────────
  *
- * Three of our eight land on a real `hairLength` value. The other five are
- * genuinely a length plus a description, so they set the closest length and
- * add prose. That prose goes to `additionalDescription`, which the provider
- * MODERATES and may reject outright — which is why the styles that need it
- * are the ones most likely to come back a little loose, and why none of the
- * flow's other choices were routed through it.
+ * OhAPI has no hair-STYLE field. What it has is `hairLength`, whose 31 values
+ * are really a mixture of lengths and styles: `Short braids` and `Short afro`
+ * sit in the same list as `Long` and `Waist-Length Hair`.
+ *
+ * Three of the old eight landed on a real value. The other five set the
+ * nearest length and described the rest in prose, and that is what produced
+ * the half-braided hair this audit started from: prose reaches the one
+ * reference render and is then gone, so the style was absent from her record
+ * and from every photograph taken afterwards.
+ *
+ * So the eight offered are now eight that exist. Ponytail and bun are gone
+ * because the provider has no way to express them at all -- better an honest
+ * list than two options that quietly do not work.
  */
 const HAIR_STYLE: Record<string, OhFragment> = {
   straight: { hairLength: 'Long, Straight Hair' },
   bob: { hairLength: 'Chin-length bob' },
   pixie: { hairLength: 'Pixie cut' },
-  wavy: { hairLength: 'Long', description: 'long loose wavy hair' },
-  curly: { hairLength: 'Shoulder-Length Hair', description: 'voluminous curly hair' },
-  ponytail: { hairLength: 'Long', description: 'hair worn in a high ponytail' },
-  braids: { hairLength: 'Long', description: 'hair worn in two long braids' },
-  bun: { hairLength: 'Long', description: 'hair tied up in a bun' },
+  braids: { hairLength: 'Short braids' },
+  afro: { hairLength: 'Short afro' },
+  shoulder: { hairLength: 'Shoulder-Length Hair' },
+  waist: { hairLength: 'Waist-Length Hair' },
+  shaggy: { hairLength: 'Shag' },
+
+  /*
+   * RETIRED, AND KEPT ANYWAY. `wavy`, `curly`, `ponytail` and `bun` are no
+   * longer offered -- the provider has no field that can hold them -- but
+   * companions created before this change still carry those ids, and a
+   * mapping that threw on one of them would be a crash rather than a
+   * migration. Each points at the nearest structural value.
+   *
+   * Nothing re-sends an existing companion through this function today; these
+   * exist so that nothing has to stay true for her to keep working.
+   */
+  wavy: { hairLength: 'Shoulder-Length Hair' },
+  curly: { hairLength: 'Short afro' },
+  ponytail: { hairLength: 'Waist-Length Hair' },
+  bun: { hairLength: 'Shag' },
 };
 
+/**
+ * ── WHAT THE PROVIDER INVENTS WHEN WE SAY NOTHING ───────────────────────────
+ *
+ * Of 67 fields on the create schema we used to send 21, and the provider
+ * filled the rest in for itself. That is not a neutral silence. Read back off
+ * four live companions, it had assigned: heights from 5'5" to 6'2";
+ * orientations of Bisexual, Fluid, Bi-curious and Sapiosexual; five or six
+ * kinks apiece including choking and financial domination; and intimate
+ * descriptors nobody chose, two of them `Gilf` on women aged 24 and 32.
+ *
+ * None of it was selected, and all of it shapes how she looks and how she
+ * talks. So every one of these is stated plainly here instead. A neutral
+ * value is still a decision, but it is OURS and it is the same every time,
+ * which is the point: unselected must not mean unpredictable.
+ *
+ * `tattoos` is documented by the provider as "auto-generated if missing",
+ * which is why it is spelled out rather than left off.
+ */
+const NEUTRAL = {
+  height: "5'6\"",
+  orientation: 'Straight',
+  sexDrive: 'Average',
+  sexualExperience: 'Moderate',
+  vaginaHair: 'Trimmed',
+  vaginaSize: 'Average',
+  breastPertness: 'Natural',
+  tattoos: 'None',
+  /*
+   * ONE MILD KINK, DELIBERATELY, BECAUSE EMPTY DOES NOT MEAN EMPTY HERE.
+   *
+   * Sending `[]` is treated as "say nothing" and the provider fills the field
+   * in regardless: tested live, an empty array came back with five invented
+   * kinks both times, among them public sex and a corruption kink. Sending a
+   * list is honoured exactly -- `['Teasing']` was stored as `['Teasing']`,
+   * unaugmented -- so the only way to hold the field down is to put something
+   * in it.
+   *
+   * So this is one mild value, the same for every companion, chosen rather
+   * than inherited. It is still an assignment; it is just ours, and it is the
+   * smallest one the provider will accept.
+   */
+  kinks: ['Teasing'] as string[],
+} as const;
+
+/**
+ * `bodyBuild` and `bodyShape` are separate fields, and an unsent shape is an
+ * invented one. Before this change the provider paired `Slim` with
+ * `Thick hourglass` and twice with `Bottom-heavy pear` -- a build the
+ * customer chose, fighting a shape they never saw.
+ */
 const FIGURE: Record<string, OhFragment> = {
-  petite: { bodyBuild: 'Petite' },
-  slim: { bodyBuild: 'Slim' },
-  athletic: { bodyBuild: 'Athletic' },
-  curvy: { bodyBuild: 'Curvy' },
-  voluptuous: { bodyBuild: 'Voluptuous' },
+  petite: { bodyBuild: 'Petite', bodyShape: 'Petite hourglass' },
+  slim: { bodyBuild: 'Slim', bodyShape: 'Slim hourglass' },
+  athletic: { bodyBuild: 'Athletic', bodyShape: 'Athletic' },
+  curvy: { bodyBuild: 'Curvy', bodyShape: 'Hourglass' },
+  voluptuous: { bodyBuild: 'Voluptuous', bodyShape: 'Voluptuous hourglass' },
 };
 
 const BREASTS: Record<string, OhFragment> = {
@@ -132,7 +267,7 @@ const BUTT: Record<string, OhFragment> = {
  */
 const PERSONALITY: Record<string, OhFragment> = {
   bratty: { personality: ['Bratty'], attitude: 'Bratty' },
-  innocent: { attitude: 'Sweet & innocent' },
+  innocent: { personality: ['Sweet & innocent'], attitude: 'Sweet & innocent' },
   seductive: { personality: ['Seductive'] },
   dominant: { personality: ['Dominant'] },
   submissive: { personality: ['Submissive'] },
@@ -142,8 +277,8 @@ const PERSONALITY: Record<string, OhFragment> = {
   silly: { personality: ['Funny'] },
   romantic: { personality: ['Romantic'] },
   bimbo: { personality: ['Total bimbo'] },
-  obsessed: { attitude: 'Yandere' },
-  sassy: { attitude: 'Sassy & sarcastic' },
+  obsessed: { personality: ['Obsessed / clingy'], attitude: 'Yandere' },
+  sassy: { personality: ['Sassy & sarcastic'], attitude: 'Sassy & sarcastic' },
 };
 
 /**
@@ -153,16 +288,46 @@ const PERSONALITY: Record<string, OhFragment> = {
  * quiet inaccuracy that shows up later as "why doesn't she act like my
  * roommate".
  */
+/**
+ * SIX OF THESE NINE HAVE NO STRUCTURAL EQUIVALENT, and that is the provider's
+ * limit rather than an oversight: its 33 relationship styles contain nothing
+ * for a roommate, a colleague, a classmate, a stranger or a tutor. Those six
+ * reach her through `backstory`, which IS stored and does shape her.
+ *
+ * What every one of them now also sends is `relationshipStatus`. Left unsent
+ * it was invented, and invented freely enough to contradict the choice
+ * outright -- a companion picked as a colleague came back `Open relationship`
+ * and another `Married`. It is free text on the create schema, so the six
+ * without a style can still say plainly where she stands.
+ */
 const RELATIONSHIP: Record<string, OhFragment> = {
-  girlfriend: { relationshipStyle: 'Monogamous girlfriend' },
-  wife: { relationshipStyle: 'Newlywed wife' },
-  fwb: { relationshipStyle: 'Casual FWB' },
-  roommate: { backstory: 'She is the user’s roommate; they share an apartment.' },
-  colleague: { backstory: 'She is the user’s colleague at work.' },
-  bestfriend: { backstory: 'She is the user’s long-time best friend.' },
-  classmate: { backstory: 'She and the user are classmates on an evening course.' },
-  stranger: { backstory: 'She and the user have only just met.' },
-  tutor: { backstory: 'She is the user’s private tutor.' },
+  girlfriend: { relationshipStyle: 'Monogamous girlfriend', relationshipStatus: 'In a relationship' },
+  wife: { relationshipStyle: 'Newlywed wife', relationshipStatus: 'Married' },
+  fwb: { relationshipStyle: 'Casual FWB', relationshipStatus: 'Friends with benefits' },
+  roommate: {
+    relationshipStatus: 'Single',
+    backstory: 'She is the user’s roommate; they share an apartment.',
+  },
+  colleague: {
+    relationshipStatus: 'Single',
+    backstory: 'She is the user’s colleague at work.',
+  },
+  bestfriend: {
+    relationshipStatus: 'Single',
+    backstory: 'She is the user’s long-time best friend.',
+  },
+  classmate: {
+    relationshipStatus: 'Single',
+    backstory: 'She and the user are classmates on an evening course.',
+  },
+  stranger: {
+    relationshipStatus: 'Single',
+    backstory: 'She and the user have only just met.',
+  },
+  tutor: {
+    relationshipStatus: 'Single',
+    backstory: 'She is the user’s private tutor.',
+  },
 };
 
 /** `job` is free text on the create schema — the 25-item list is suggestions. */
@@ -217,12 +382,6 @@ const INTERESTS: Record<string, string> = {
   comedy: 'Comedy',
 };
 
-/** A surname, since OH requires one and the wizard asks for a single name. */
-const SURNAMES = [
-  'Hart', 'Lane', 'Monroe', 'Reyes', 'Quinn', 'Sato',
-  'Vale', 'Rivers', 'Blake', 'Moreau', 'Navarro', 'Kim',
-];
-
 export interface OhCharacterPayload {
   firstName: string;
   lastName: string;
@@ -241,6 +400,20 @@ export interface OhCharacterPayload {
   personality?: string[];
   attitude?: string;
   relationshipStyle?: string;
+  relationshipStatus?: string;
+  skinTone?: string;
+  bodyShape?: string;
+  nippleColour?: string;
+  breastPertness?: string;
+  height?: string;
+  orientation?: string;
+  sexDrive?: string;
+  sexualExperience?: string;
+  vaginaHair?: string;
+  vaginaSize?: string;
+  tattoos?: string;
+  kinks?: string[];
+  physicalCharacteristics?: string[];
   job?: string;
   interests?: string[];
   backstory?: string;
@@ -430,11 +603,9 @@ export function toOhPayload(input: {
   ];
 
   const merged: OhFragment = {};
-  const descriptions: string[] = [];
   const backstories: string[] = [];
   for (const fragment of fragments) {
-    const { description, backstory, personality, ...rest } = fragment;
-    if (description) descriptions.push(description);
+    const { backstory, personality, ...rest } = fragment;
     if (backstory) backstories.push(backstory);
     if (personality) merged.personality = [...(merged.personality ?? []), ...personality];
     Object.assign(merged, rest);
@@ -451,7 +622,20 @@ export function toOhPayload(input: {
 
   const payload: OhCharacterPayload = {
     firstName: input.name.trim(),
-    lastName: SURNAMES[Math.floor(Math.random() * SURNAMES.length)],
+    /*
+     * NO SURNAME, as near as the provider allows. The wizard asks for one
+     * name and she is given one name. This used to draw at random from a list
+     * of twelve with no regard for anything else about her, which is how a
+     * Black American companion came back as "Jannet Sato" -- an ethnicity
+     * nobody chose, stated in her own name.
+     *
+     * Empty is refused: the create schema returns `400 lastName should not be
+     * empty`, verified against the live API. So it carries a placeholder that
+     * asserts nothing about her instead. Nothing in this product ever reads a
+     * surname back from the provider -- her name in the app is the one her
+     * owner typed -- so this is a provider-side formality and nothing more.
+     */
+    lastName: '.',
     gender: 'Female',
     dateOfBirth: dateOfBirthForAge(input.age, input.now),
     nationality: merged.nationality!,
@@ -474,6 +658,26 @@ export function toOhPayload(input: {
     attitude: merged.attitude,
     relationshipStyle: merged.relationshipStyle,
     job,
+    /*
+     * PAIRED TO A CHOICE THE CUSTOMER MADE. Each of these exists because its
+     * partner field alone was not enough: `ethnicity` without `skinTone`
+     * rendered the wrong skin, and `bodyBuild` without `bodyShape` rendered a
+     * build fighting a shape. See the tables above.
+     */
+    skinTone: merged.skinTone,
+    bodyShape: merged.bodyShape,
+    nippleColour: merged.nippleColour,
+    relationshipStatus: merged.relationshipStatus,
+    // Stated so the provider cannot invent them. See NEUTRAL.
+    height: NEUTRAL.height,
+    orientation: NEUTRAL.orientation,
+    sexDrive: NEUTRAL.sexDrive,
+    sexualExperience: NEUTRAL.sexualExperience,
+    vaginaHair: NEUTRAL.vaginaHair,
+    vaginaSize: NEUTRAL.vaginaSize,
+    breastPertness: NEUTRAL.breastPertness,
+    tattoos: NEUTRAL.tattoos,
+    kinks: [...NEUTRAL.kinks],
   };
 
   if (interests.length) payload.interests = interests;
@@ -492,9 +696,6 @@ export function toOhPayload(input: {
    * else. The outfit belongs on the IMAGE request, which is the only one
    * that takes a description of a picture. See `openingPhotoPrompt`.
    */
-  // Capped well under OH's 1,000 characters; this is only ever a few phrases.
-  if (descriptions.length) payload.additionalDescription = descriptions.join(', ').slice(0, 900);
-
   return payload;
 }
 

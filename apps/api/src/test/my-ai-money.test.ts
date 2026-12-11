@@ -180,7 +180,7 @@ async function companion(
       attributes: {
         ethnicity: 'latina',
         hairColour: 'blonde',
-        hairStyle: 'wavy',
+        hairStyle: 'shoulder',
         eyeColour: 'green',
         figure: 'curvy',
         breasts: 'large',
@@ -383,6 +383,92 @@ describe('the welcome wardrobe offer', () => {
 
     const charge = await chargeFor(me.id, her.id);
     expect(charge.ok && charge.charge.kind).toBe('paid');
+  });
+});
+
+/*
+ * ── MORE THAN ONE PHOTOGRAPH IN FLIGHT ────────────────────────────────────
+ *
+ * The double-tap on ONE companion's offer is covered above. These are the
+ * other shapes of the same worry: two companions of the same account being
+ * photographed at the same moment, and an ordinary photograph asked for twice.
+ * They share a wallet and nothing else, and that is the line that has to hold.
+ */
+describe('two photographs at once', () => {
+  it('keeps each companion’s welcome photograph to herself', async () => {
+    await publishRuleset();
+    const me = await account(500);
+    const her = await companion(me.id);
+    const other = await companion(me.id);
+
+    const both = await Promise.all([chargeFor(me.id, her.id), chargeFor(me.id, other.id)]);
+
+    // Two grants, two free photographs. One cannot be spent on the other.
+    expect(both.map((r) => (r.ok ? r.charge.kind : `refused:${r.refusal.error}`))).toEqual([
+      'offer',
+      'offer',
+    ]);
+    expect(await balanceOf(me.id)).toBe(500);
+    expect((await grantOf(her.id)).remaining).toBe(0);
+    expect((await grantOf(other.id)).remaining).toBe(0);
+  });
+
+  it('charges once for each of two companions, not once for both', async () => {
+    await publishRuleset();
+    const me = await account(500);
+    const her = await companion(me.id, { grant: null });
+    const other = await companion(me.id, { grant: null });
+
+    const both = await Promise.all([chargeFor(me.id, her.id), chargeFor(me.id, other.id)]);
+
+    expect(both.every((r) => r.ok && r.charge.kind === 'paid')).toBe(true);
+    expect(await balanceOf(me.id)).toBe(500 - 2 * PHOTO_PRICE);
+  });
+
+  /*
+   * TWO TAPS ON A PRICED PHOTOGRAPH ARE TWO PHOTOGRAPHS. Nothing here is
+   * deduplicated: the customer asked twice and is owed twice. What must not
+   * happen is the two of them settling against one reservation.
+   */
+  it('charges a second ordinary photograph of the same companion', async () => {
+    await publishRuleset();
+    const me = await account(500);
+    const her = await companion(me.id, { grant: null });
+
+    const both = await Promise.all([chargeFor(me.id, her.id), chargeFor(me.id, her.id)]);
+
+    expect(both.every((r) => r.ok && r.charge.kind === 'paid')).toBe(true);
+    expect(await balanceOf(me.id)).toBe(500 - 2 * PHOTO_PRICE);
+  });
+
+  /*
+   * THE OVERDRAW. Enough for exactly one, asked for twice at once. A
+   * read-then-write would let both through and leave the wallet negative.
+   */
+  it('never lets concurrent requests take more than there is', async () => {
+    await publishRuleset();
+    const me = await account(PHOTO_PRICE);
+    const her = await companion(me.id, { grant: null });
+    const other = await companion(me.id, { grant: null });
+
+    const both = await Promise.all([chargeFor(me.id, her.id), chargeFor(me.id, other.id)]);
+
+    expect(both.filter((r) => r.ok).length).toBe(1);
+    const left = await balanceOf(me.id);
+    expect(left).toBe(0);
+    expect(left).toBeGreaterThanOrEqual(0);
+  });
+
+  it('spends a free photograph on one and charges the other, when only one has an offer', async () => {
+    await publishRuleset();
+    const me = await account(500);
+    const her = await companion(me.id);
+    const other = await companion(me.id, { grant: null });
+
+    const both = await Promise.all([chargeFor(me.id, her.id), chargeFor(me.id, other.id)]);
+
+    expect(both.map((r) => (r.ok ? r.charge.kind : 'refused')).sort()).toEqual(['offer', 'paid']);
+    expect(await balanceOf(me.id)).toBe(500 - PHOTO_PRICE);
   });
 });
 
@@ -629,7 +715,7 @@ describe('how many companions one account may hold', () => {
         voice: 'Serena',
         ethnicity: 'latina',
         hairColour: 'blonde',
-        hairStyle: 'wavy',
+        hairStyle: 'shoulder',
         eyeColour: 'green',
         figure: 'curvy',
         breasts: 'large',
@@ -679,7 +765,7 @@ describe('creating a companion', () => {
         voice: 'Serena',
         ethnicity: 'latina',
         hairColour: 'blonde',
-        hairStyle: 'wavy',
+        hairStyle: 'shoulder',
         eyeColour: 'green',
         figure: 'curvy',
         breasts: 'large',

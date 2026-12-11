@@ -14,22 +14,29 @@ import PhotoReadyToast from './PhotoReadyToast';
  * ── THE PHOTOGRAPH FINDS YOU, WHEREVER YOU WENT ─────────────────────────────
  *
  * A wardrobe photograph takes the provider about a minute, and the customer is
- * told in as many words to carry on chatting while it runs. Whoever took that
- * advice used to get nothing: the only poll was on her own page, so walking to
- * the chat killed it and the photograph landed in silence.
+ * told in as many words to carry on chatting while it runs. Her own page and
+ * her chat both watch for it and both say so. Every other screen in the app --
+ * Home, the lobby, Swipe, Favourites, the Credits store, a character's profile
+ * -- said nothing at all, so a customer who wandered anywhere else lost the
+ * news they had just been promised.
  *
  * This sits in the shell, so it survives every navigation inside the app. It
  * does nothing at all unless a render is in flight (`myAiRender`'s one slot,
  * kept in `sessionStorage` so a reload does not lose it either), which is why
  * mounting it everywhere costs nothing on the screens that will never use it.
  *
- * ── IT STANDS DOWN ON HER OWN PAGE ──────────────────────────────────────────
+ * ── IT STANDS DOWN ON HER OWN SCREENS ───────────────────────────────────────
  *
- * Her page polls her gallery already -- it has to, the grid updates -- and
- * announces the arrival itself with the viewer one tap away. Two watchers
- * would mean two requests and, worse, two notices for one photograph. So this
- * one is idle on exactly that route and picks the job up the moment the
- * customer leaves it.
+ * Her page and her chat poll her gallery already -- her page has to, the grid
+ * updates -- and each announces the arrival itself, her page with the viewer
+ * one tap away. A second watcher there would mean two requests and, worse, two
+ * notices for one photograph, rendered at the same fixed position on top of
+ * each other. So this one is idle on any route that is ABOUT HER, and picks
+ * the job up the moment the customer goes somewhere that is not.
+ *
+ * Standing down is only half of it: whichever screen announces a photograph
+ * also releases the slot, so this cannot announce it again on the next screen.
+ * See `stopWatchingRender` in both of theirs.
  *
  * ── THE QUESTION IT ASKS IS THE NARROW ONE ──────────────────────────────────
  *
@@ -57,13 +64,19 @@ export default function RenderWatcher() {
   useEffect(() => subscribeRenderWatch(() => setWatched(watchedRender())), []);
 
   /*
-   * Her page is already doing this, and doing it better -- it can open the
-   * viewer on the new photograph rather than only navigate to her.
+   * ANY ROUTE ABOUT HER: her page and her chat, which is every `/my-ai/<id>`
+   * route there is. Both already poll her gallery and announce it themselves,
+   * and her page does it better than this could -- it opens the viewer on the
+   * new photograph rather than only navigating to her.
+   *
+   * Matched on her id rather than on a route list, so a screen added under her
+   * later is covered without anybody remembering to come back here. Companion
+   * ids are UUIDs, so no companion's id is a prefix of another's.
    */
-  const onHerPage = watched !== null && pathname === `/my-ai/${watched.companionId}`;
+  const onHerScreens = watched !== null && pathname.startsWith(`/my-ai/${watched.companionId}`);
 
   useEffect(() => {
-    if (watched === null || onHerPage) return;
+    if (watched === null || onHerScreens) return;
 
     let attempts = 0;
     let timer = 0;
@@ -118,7 +131,7 @@ export default function RenderWatcher() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [watched, onHerPage]);
+  }, [watched, onHerScreens]);
 
   if (landed === null) return null;
 

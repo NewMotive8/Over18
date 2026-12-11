@@ -21,7 +21,7 @@ import { absoluteMediaUrl } from './media';
 const COMPLETE: MyAiDraft = {
   ethnicity: 'latina',
   hairColour: 'blonde',
-  hairStyle: 'wavy',
+  hairStyle: 'shoulder',
   eyeColour: 'green',
   figure: 'curvy',
   breasts: 'large',

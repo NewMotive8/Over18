@@ -17,7 +17,7 @@ const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8'
 const PICKED = {
   ethnicity: 'latina',
   hairColour: 'blonde',
-  hairStyle: 'wavy',
+  hairStyle: 'shoulder',
   eyeColour: 'green',
   figure: 'curvy',
   breasts: 'large',

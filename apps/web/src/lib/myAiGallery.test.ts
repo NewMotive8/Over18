@@ -212,6 +212,129 @@ describe('the photo-ready notice', () => {
   });
 });
 
+/*
+ * ── THE SCREEN THE ADVICE SENDS THEM TO ───────────────────────────────────
+ *
+ * The picker tells its customer the photograph takes a minute and to carry on
+ * chatting. Chat is therefore the screen most likely to be open when it
+ * lands, and for a while it was the one screen that never mentioned it: no
+ * poll, no pending state, no notice. These guard the fix.
+ */
+describe('a photograph being made while she is being talked to', () => {
+  const chat = () => read('../pages/MyAiChatPage.tsx');
+
+  it('asks after the photograph from the chat screen too', () => {
+    const page = chat();
+    expect(page).toContain('myAiApi.photos(id)');
+    // Her own portrait is not a row in `photos`; it lands on her record.
+    expect(page).toContain("companion.portraitStatus === 'pending'");
+  });
+
+  it('bounds the poll, so a forgotten tab cannot heat a phone', () => {
+    const page = chat();
+    expect(page).toContain('attempts < POLL_MAX_ATTEMPTS');
+    expect(page).toContain('window.clearTimeout(timer)');
+  });
+
+  it('announces only what landed while they were watching', () => {
+    const page = chat();
+    // The first load fills the gallery WITHOUT announcing it: a photograph
+    // finished before this screen opened is not news.
+    expect(page).toContain('setPhotos(gallery.photos);');
+    // The comparison that decides it is `landedPhoto`, shared with her page
+    // and the shell's watcher -- see "the same photograph is never announced
+    // twice", which exercises the rule rather than reading it.
+    expect(page).toContain('landedPhoto(before, gallery.photos)');
+    expect(page).toContain('setArrived(landed)');
+  });
+
+  it('says a photograph is coming, without inventing a percentage', () => {
+    const page = chat();
+    expect(page).toContain('is being made');
+    // No bar, no share, no guess at how long is left.
+    expect(page).not.toMatch(/progress/i);
+    expect(page).not.toMatch(/\bETA\b|remaining|seconds left/i);
+  });
+
+  it('sends View to her gallery, which is where the photograph is', () => {
+    const page = chat();
+    expect(page).toContain('<PhotoReadyToast');
+    expect(page).toContain('navigate(`/my-ai/${id}`)');
+  });
+});
+
+describe('the same photograph is never announced twice', () => {
+  /*
+   * THREE SCREENS CAN ANNOUNCE A PHOTOGRAPH NOW: her own page, her chat, and
+   * the shell's watcher for everywhere else. Three implementations of "it
+   * landed" would be three chances to disagree, so there is one -- and these
+   * exercise it rather than reading it.
+   *
+   * What stops a toast every three seconds is that the comparison needs the
+   * PREVIOUS status to have been 'generating': once it reads 'ready' on both
+   * sides it can never match again. That is the kind of condition somebody
+   * simplifies into a bug.
+   */
+  const ready = (id: string) => photo({ id, status: 'ready' });
+  const making = (id: string) => photo({ id, status: 'generating' });
+
+  it('announces a landing only against what was on screen before it', () => {
+    expect(landedPhoto([making('a')], [ready('a')])?.id).toBe('a');
+    // Ready on both sides: announced a poll ago, never again.
+    expect(landedPhoto([ready('a')], [ready('a')])).toBeNull();
+    // A new row arrives `generating`, so an arrival is not a landing.
+    expect(landedPhoto([], [making('b')])).toBeNull();
+  });
+
+  it('says nothing about a photograph that was already finished', () => {
+    // The first load has nothing to compare against and must not announce.
+    expect(landedPhoto(null, [ready('a'), ready('b')])).toBeNull();
+  });
+
+  it('announces at most one photograph per poll', () => {
+    // `find`, not `filter`: two landing together is one notice, not two.
+    const landed = landedPhoto([making('a'), making('b')], [ready('a'), ready('b')]);
+    expect(landed).not.toBeNull();
+    expect(Array.isArray(landed)).toBe(false);
+  });
+
+  const screens = [
+    ['her own page', '../pages/MyAiCompanionPage.tsx'],
+    ['the chat screen', '../pages/MyAiChatPage.tsx'],
+  ] as const;
+
+  for (const [where, file] of screens) {
+    it(`uses that one rule rather than its own, on ${where}`, () => {
+      const page = read(file);
+      expect(page).toContain('landedPhoto(before, gallery.photos)');
+      // No second implementation of the comparison anywhere.
+      expect(page).not.toMatch(/was\.get\(\w+\.id\) === 'generating'/);
+      // And never a bare "it is ready" test, which would fire every poll.
+      expect(page).not.toMatch(/if \(\w+\.status === 'ready'\) set[A-Za-z]*rrived/);
+    });
+
+    it(`holds one announcement at a time, on ${where}`, () => {
+      const page = read(file);
+      // A single slot, so a second landing replaces the notice rather than
+      // stacking another toast on top of it.
+      expect(page).toMatch(/const \[arrived, setArrived\] = useState<MyAiPhoto \| null>\(null\)/);
+    });
+
+    it(`releases the watcher's slot once it has told them, on ${where}`, () => {
+      /*
+       * Standing down is only half of it. A photograph announced here would
+       * be announced AGAIN the moment the customer wandered to a screen the
+       * watcher covers, because the watcher would pick the slot up and find a
+       * photograph that is ready. Whoever announces it releases it.
+       */
+      const page = read(file);
+      expect(page).toContain('const watching = watchedRender();');
+      expect(page).toContain("mine.status !== 'generating'");
+      expect(page).toContain('stopWatchingRender(id)');
+    });
+  }
+});
+
 describe('the invitation renders, rather than passing somebody on', () => {
   const intro = () => read('../components/my-ai/IntroOfferPopup.tsx');
   const page = () => read('../pages/MyAiCompanionPage.tsx');
@@ -354,6 +477,24 @@ describe('how long the offer runs, in words', () => {
     expect(offerWindowLabel(after(2_160), made)).toBe('36 hours');
   });
 
+  /**
+   * The lag is the PROVIDER's time, not ours, and a bad day is not bounded by
+   * a good one. A save that took three minutes must not turn a day-long offer
+   * into "Available for 1443 minutes".
+   */
+  it('absorbs a slow save without reporting the lag as the offer', () => {
+    expect(offerWindowLabel(after(1_440, 180), made)).toBe('24 hours');
+    expect(offerWindowLabel(after(1_440, 420), made)).toBe('24 hours');
+    expect(offerWindowLabel(after(720, 180), made)).toBe('12 hours');
+  });
+
+  it('still reports an operator\'s odd number rather than rounding it away', () => {
+    // The tolerance has a floor, so a short window keeps its exact value.
+    expect(offerWindowLabel(after(65), made)).toBe('65 minutes');
+    expect(offerWindowLabel(after(90), made)).toBe('90 minutes');
+    expect(offerWindowLabel(after(45), made)).toBe('45 minutes');
+  });
+
   it('says nothing at all rather than "Available for 0 hours"', () => {
     expect(offerWindowLabel(made, made)).toBeNull();
     expect(offerWindowLabel(after(-60), made)).toBeNull();
@@ -394,12 +535,18 @@ describe('a render that outlives the screen that started it', () => {
 
   it('never announces the same photograph twice', () => {
     const watcher = read('../components/my-ai/RenderWatcher.tsx');
-    // Her own page polls her gallery and announces with the viewer one tap
-    // away, so the shell's watcher stands down on exactly that route...
-    expect(watcher).toContain('pathname === `/my-ai/${watched.companionId}`');
-    expect(watcher).toContain('if (watched === null || onHerPage) return;');
-    // ...and her page releases the slot once it has seen the render settle.
+    /*
+     * Her own screens -- her page and her chat -- poll her gallery and
+     * announce for themselves, her page with the viewer one tap away. So the
+     * shell's watcher stands down on any route about her, and whichever
+     * screen announces it releases the slot. Both halves are needed: standing
+     * down alone would still let this announce it again on the next screen.
+     * Pinned properly in "the shell watcher and her own screens never both
+     * announce".
+     */
+    expect(watcher).toContain('onHerScreens');
     expect(read('../pages/MyAiCompanionPage.tsx')).toContain('stopWatchingRender(id)');
+    expect(read('../pages/MyAiChatPage.tsx')).toContain('stopWatchingRender(id)');
   });
 
   it('stops polling, on every way a render can end', () => {
@@ -480,30 +627,45 @@ describe('the countdown is capped at the window it belongs to', () => {
   });
 });
 
-describe('the shell watcher and her page never both announce', () => {
+describe('the shell watcher and her own screens never both announce', () => {
   const watcher = () => read('../components/my-ai/RenderWatcher.tsx');
   const page = () => read('../pages/MyAiCompanionPage.tsx');
 
   /**
-   * NOTHING ELSE IN THE CUSTOMER APP POLLS THE NETWORK.
+   * THREE SCREENS POLL HER GALLERY, AND NEVER TWO AT ONCE.
    *
-   * Her chat loads once and sends synchronously -- the reply comes back on the
-   * POST, which is why that screen has no poll to collide with. Her own page
-   * and this watcher are the only two, and they are mutually exclusive by
-   * route. If a third ever appears, this test is where the question gets asked
-   * again.
+   * Her page and her chat both poll -- each has a pending state of its own to
+   * keep -- and this watcher covers every screen that has neither. They are
+   * mutually exclusive by route, so the customer's device is never making two
+   * sets of these requests. If a fourth poller ever appears, this is where the
+   * question gets asked again.
    */
-  it('leaves the chat the only screen it polls on, because the chat polls nothing', () => {
-    const chat = read('../pages/MyAiChatPage.tsx');
-    expect(chat).not.toContain('setInterval');
-    expect(chat).not.toContain('setTimeout');
+  it('counts the pollers, so a fourth cannot arrive unnoticed', () => {
+    const pollers = [
+      '../pages/MyAiCompanionPage.tsx',
+      '../pages/MyAiChatPage.tsx',
+      '../components/my-ai/RenderWatcher.tsx',
+    ];
+    for (const file of pollers) expect(read(file)).toContain('POLL_INTERVAL_MS');
+    // Nothing else in the customer app asks the network on a timer.
+    expect(read('../components/AppShell.tsx')).not.toContain('POLL_INTERVAL_MS');
   });
 
-  it('hands the announcement to whichever of the two is actually on screen', () => {
-    // The watcher stands down on her page...
-    expect(watcher()).toContain('if (watched === null || onHerPage) return;');
-    // ...and her page releases the slot once it has seen the render settle.
+  it('stands down on every route that is about her, not just her page', () => {
+    /*
+     * Her chat is one of her screens and polls for itself. Matched on her id
+     * rather than on a route list, so a screen added under her later is
+     * covered without anybody remembering to come back here.
+     */
+    const file = watcher();
+    expect(file).toContain('pathname.startsWith(`/my-ai/${watched.companionId}`)');
+    expect(file).toContain('if (watched === null || onHerScreens) return;');
+  });
+
+  it('hands the announcement to whichever screen is actually on', () => {
+    // Both of her screens release the slot once they have seen it settle.
     expect(page()).toContain('stopWatchingRender(id)');
+    expect(read('../pages/MyAiChatPage.tsx')).toContain('stopWatchingRender(id)');
   });
 
   /**

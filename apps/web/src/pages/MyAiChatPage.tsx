@@ -1,9 +1,23 @@
-import { useEffect, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
-import { MY_AI_MESSAGE_MAX_LENGTH, type MyAiCompanion, type MyAiMessage } from '@over18/shared';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import {
+  MY_AI_MESSAGE_MAX_LENGTH,
+  type MyAiCompanion,
+  type MyAiMessage,
+  type MyAiPhoto,
+} from '@over18/shared';
 import { ApiRequestError, myAiApi } from '../lib/api';
 import { absoluteMediaUrl } from '../lib/media';
 import { ChevronLeftIcon } from '../components/icons';
+import PhotoReadyToast from '../components/my-ai/PhotoReadyToast';
+import { landedPhoto, stopWatchingRender, watchedRender } from '../lib/myAiRender';
+
+/* The gallery's cadence, because it is the same wait being watched. */
+const POLL_INTERVAL_MS = 3_000;
+const POLL_MAX_ATTEMPTS = 100;
+
+/** Still being drawn, and therefore still worth asking about. */
+const outstanding = (photo: MyAiPhoto) => photo.status === 'generating';
 
 /**
  * Talking to a companion you made.
@@ -34,6 +48,20 @@ export default function MyAiChatPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
 
+  /*
+   * ── SHE IS BEING PHOTOGRAPHED WHILE YOU TALK TO HER ─────────────────────
+   *
+   * Commissioning a photograph takes about a minute, and the screen that
+   * takes the order says to carry on chatting meanwhile. Somebody who takes
+   * that advice is HERE when it lands, so this is where they have to be told
+   * -- otherwise the one piece of advice the product gives is the one that
+   * loses them the news.
+   */
+  const [photos, setPhotos] = useState<MyAiPhoto[] | null>(null);
+  const [arrived, setArrived] = useState<MyAiPhoto | null>(null);
+
+  const navigate = useNavigate();
+
   const live = useRef(true);
   const bottom = useRef<HTMLDivElement | null>(null);
 
@@ -45,11 +73,17 @@ export default function MyAiChatPage() {
   }, []);
 
   useEffect(() => {
-    Promise.all([myAiApi.get(id), myAiApi.messages(id)])
-      .then(([her, thread]) => {
+    Promise.all([myAiApi.get(id), myAiApi.messages(id), myAiApi.photos(id)])
+      .then(([her, thread, gallery]) => {
         if (!live.current) return;
         setCompanion(her.companion);
         setMessages(thread.messages);
+        /*
+         * Set, never announced. A photograph that was already finished before
+         * this screen opened is not news, and a toast about it would be a
+         * notification for something its owner has very likely already seen.
+         */
+        setPhotos(gallery.photos);
       })
       .catch((err) => {
         if (!live.current) return;
@@ -65,6 +99,71 @@ export default function MyAiChatPage() {
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: 'end' });
   }, [messages, sending]);
+
+  /*
+   * Her record is reloaded along with her gallery because her OWN portrait is
+   * not a row in `photos` -- it lands on her, and it is the one most often
+   * still running while this screen is open.
+   */
+  const refresh = useCallback(async () => {
+    const [her, gallery] = await Promise.all([myAiApi.get(id), myAiApi.photos(id)]);
+    if (!live.current) return;
+    setCompanion(her.companion);
+    setPhotos((before) => {
+      /*
+       * ONE RULE, SHARED WITH HER PAGE AND THE SHELL'S WATCHER. Compared
+       * against what was on screen a moment ago rather than against a
+       * timestamp: a poll is the only thing that can turn 'generating' into
+       * 'ready', so it is the one place the change can be noticed without
+       * guessing at clocks. See `landedPhoto` -- three screens announcing a
+       * photograph is three chances to disagree about what "it landed" means.
+       */
+      const landed = landedPhoto(before, gallery.photos);
+      if (landed) setArrived(landed);
+      return gallery.photos;
+    });
+
+    /*
+     * ── THIS SCREEN HAS TOLD THEM, SO NOTHING ELSE MAY ──────────────────────
+     *
+     * The shell's watcher covers the screens that cannot say it themselves --
+     * Home, the lobby, the store. It stands down while the customer is on one
+     * of HER screens, but standing down is not enough on its own: a render
+     * that landed here and was announced here would be announced a second
+     * time the moment they wandered off, because the watcher would pick the
+     * slot up and find a photograph that is ready. So whoever announces it
+     * releases it. Her own page does exactly the same.
+     */
+    const watching = watchedRender();
+    if (watching !== null && watching.companionId === id) {
+      const mine = gallery.photos.find((photo) => photo.id === watching.photoId);
+      if (mine === undefined || mine.status !== 'generating') stopWatchingRender(id);
+    }
+  }, [id]);
+
+  /* Bounded on purpose: an unbounded poll is a tab that heats a phone. */
+  useEffect(() => {
+    const stillGoing =
+      companion?.portraitStatus === 'pending' || (photos?.some(outstanding) ?? false);
+    if (!stillGoing) return;
+
+    let attempts = 0;
+    let timer = 0;
+    const tick = async () => {
+      if (!live.current) return;
+      attempts += 1;
+      try {
+        await refresh();
+      } catch {
+        // A blip between polls is not a failure; the attempt cap ends it.
+      }
+      if (attempts < POLL_MAX_ATTEMPTS && live.current) {
+        timer = window.setTimeout(tick, POLL_INTERVAL_MS);
+      }
+    };
+    timer = window.setTimeout(tick, POLL_INTERVAL_MS);
+    return () => window.clearTimeout(timer);
+  }, [refresh, companion?.portraitStatus, photos]);
 
   const send = async () => {
     const body = draft.trim();
@@ -117,6 +216,14 @@ export default function MyAiChatPage() {
   if (!companion || !messages) {
     return <div className="py-16 text-center text-sm text-zinc-500">Loading…</div>;
   }
+
+  /*
+   * Her portrait counts. It is a photograph of her being made like any other,
+   * and on a newly created companion it is usually the one in flight while
+   * her owner is here saying hello.
+   */
+  const making =
+    companion.portraitStatus === 'pending' || (photos?.some(outstanding) ?? false);
 
   return (
     /* pb-28 reserves the composer's height so the last line can be scrolled
@@ -195,7 +302,24 @@ export default function MyAiChatPage() {
       </div>
 
       <div className="fixed inset-x-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-20 mx-auto w-full max-w-lg lg:bottom-0">
-        <div className="flex items-end gap-2 border-t border-zinc-800 bg-zinc-950/95 px-4 py-3 backdrop-blur">
+        {making && (
+          /*
+           * NO PERCENTAGE AND NO ESTIMATE. Neither is known, and a bar that
+           * invents one is a bar that will be wrong in front of somebody.
+           */
+          <p
+            role="status"
+            className="flex items-center gap-2 border-t border-zinc-800 bg-zinc-950/95 px-4 pt-2 text-xs text-zinc-400 backdrop-blur"
+          >
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-500 motion-safe:animate-pulse" />
+            A new photo of {companion.name} is being made. Carry on — we&apos;ll tell you.
+          </p>
+        )}
+        <div
+          className={`flex items-end gap-2 bg-zinc-950/95 px-4 py-3 backdrop-blur ${
+            making ? '' : 'border-t border-zinc-800'
+          }`}
+        >
           <textarea
             value={draft}
             onChange={(e) => setDraft(e.target.value.slice(0, MY_AI_MESSAGE_MAX_LENGTH))}
@@ -223,6 +347,19 @@ export default function MyAiChatPage() {
           </button>
         </div>
       </div>
+
+      {arrived && (
+        <PhotoReadyToast
+          photo={arrived}
+          name={companion.name}
+          /* Her own page is where the gallery lives; this screen has no viewer. */
+          onView={() => {
+            setArrived(null);
+            navigate(`/my-ai/${id}`);
+          }}
+          onDismiss={() => setArrived(null)}
+        />
+      )}
     </section>
   );
 }
