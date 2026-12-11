@@ -12,6 +12,7 @@ import type { CommerceEnv, MyAiEnv } from '../../env.js';
 import { downloadImage, removeImage } from './media.js';
 import { settlePhotoCharge, type PhotoCharge } from './my-ai-charging.js';
 import { OhRequestError, generateImage, getJobStatus } from './oh-client.js';
+import { inAccountSlot } from './my-ai-slot.js';
 
 /**
  * My AI — the photographs a user asks for of a companion they already have.
@@ -104,6 +105,26 @@ export async function getPhoto(
     )
     .limit(1);
   return row?.photo ?? null;
+}
+
+/**
+ * One photograph at a time, for the whole account.
+ *
+ * The lock, and why it is a lock, live in `my-ai-slot.ts`. This is only the
+ * question it asks: has this customer got a photograph in flight already, of
+ * any of her companions?
+ */
+export async function inGenerationSlot<T>(
+  db: Db,
+  userId: string,
+  run: (tx: Db) => Promise<T>,
+): Promise<{ busy: true } | { busy: false; value: T }> {
+  return inAccountSlot(db, {
+    key: 'my-ai-photo',
+    userId,
+    busy: async (tx) => (await countGenerating(tx, userId)) > 0,
+    run,
+  });
 }
 
 /** Every photograph this user currently has in flight, across all companions. */

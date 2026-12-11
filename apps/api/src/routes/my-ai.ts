@@ -18,7 +18,7 @@ import {
   toMessageWire,
 } from '../services/my-ai/my-ai-chat.js';
 import {
-  countGenerating,
+  inGenerationSlot,
   createPhoto,
   deletePhoto,
   getPhoto,
@@ -31,9 +31,9 @@ import {
   chargeCompanionCreation,
   chargePhoto,
   readMyAiEconomy,
-  releasePhotoCharge,
 } from '../services/my-ai/my-ai-charging.js';
 import { reseatFace, setProfilePhoto } from '../services/my-ai/my-ai-face.js';
+import { inAccountSlot } from '../services/my-ai/my-ai-slot.js';
 import { outfitPhotoPrompt } from '../services/my-ai/oh-mapping.js';
 import {
   createCompanion,
@@ -183,14 +183,12 @@ export default async function myAiRoutes(
        * without this a user can hold the button and run up a bill as fast as
        * the network allows. It is not a pricing decision — that is still open
        * — it is the floor under one.
+       *
+       * Asked under the account's lock, below, rather than here: as a bare
+       * read it could not stop the request racing it, and two taps arriving
+       * together would both find nothing being made, both pay, and both
+       * build a companion.
        */
-      const existing = await listCompanions(db, request.currentUser!.id);
-      if (existing.some((row) => row.status === 'generating')) {
-        return reply.code(409).send({
-          error: 'already_generating',
-          message: 'One of your companions is still being created. Give her a moment.',
-        });
-      }
 
       /*
        * CREATION IS FREE UNTIL SOMEONE PRICES IT. `readMyAiEconomy` answers
@@ -204,20 +202,49 @@ export default async function myAiRoutes(
        * hold is a no-op with a paper trail — so the number is checked here
        * and not just `ok`.
        */
-      if (economy.creation.ok && economy.creation.credits > 0) {
-        const paid = await chargeCompanionCreation(
-          db,
-          opts.commerce,
-          request.currentUser!.id,
-          request.id,
-        );
-        if (!paid.ok) {
-          return reply.code(paid.status).send({ error: paid.error, message: paid.message });
-        }
-      }
-
       const draft = request.body as MyAiDraft;
-      const row = await createCompanion(db, request.currentUser!.id, draft);
+
+      /*
+       * THE SLOT, THE MONEY AND HER ROW, UNDER ONE LOCK -- exactly as a
+       * photograph is made. A second tap finds the slot held and is refused
+       * before it pays for anything, and a failure anywhere inside rolls the
+       * charge back with it.
+       */
+      const slot = await inAccountSlot(db, {
+        key: 'my-ai-companion',
+        userId: request.currentUser!.id,
+        busy: async (tx) =>
+          (await listCompanions(tx, request.currentUser!.id)).some(
+            (row) => row.status === 'generating',
+          ),
+        run: async (tx) => {
+          if (economy.creation.ok && economy.creation.credits > 0) {
+            const paid = await chargeCompanionCreation(
+              tx,
+              opts.commerce,
+              request.currentUser!.id,
+              request.id,
+            );
+            if (!paid.ok) return { ok: false as const, refused: paid };
+          }
+          return {
+            ok: true as const,
+            made: await createCompanion(tx, request.currentUser!.id, draft),
+          };
+        },
+      });
+
+      if (slot.busy) {
+        return reply.code(409).send({
+          error: 'already_generating',
+          message: 'One of your companions is still being created. Give her a moment.',
+        });
+      }
+      if (!slot.value.ok) {
+        const { status, error, message } = slot.value.refused;
+        return reply.code(status).send({ error, message });
+      }
+      const row = slot.value.made;
 
       /*
        * DELIBERATELY NOT AWAITED. The response goes back now; the rendering
@@ -347,12 +374,11 @@ export default async function myAiRoutes(
         });
       }
 
-      if ((await countGenerating(db, request.currentUser!.id)) > 0) {
-        return reply.code(409).send({
-          error: 'already_generating',
-          message: 'One photo is still being made. Give it a moment.',
-        });
-      }
+      /*
+       * The one-at-a-time check now happens INSIDE the slot below, where it
+       * is race-free. Checking here as well would only widen the window
+       * between the answer and the claim.
+       */
 
       /*
        * ── AN OUTFIT BECOMES A SENTENCE HERE, AND ONLY HERE ─────────────────
@@ -382,20 +408,28 @@ export default async function myAiRoutes(
        * Taken after the ownership, readiness and one-at-a-time checks, so none
        * of those can refuse a request that has already moved money.
        */
-      const charged = await chargePhoto(db, opts.commerce, {
-        userId: request.currentUser!.id,
-        companionId: companion.id,
-        requestId: request.id,
-      });
-      if (!charged.ok) {
-        const { status, error, message } = charged.refusal;
-        return reply.code(status).send({ error, message });
-      }
+      /*
+       * ── THE SLOT, THE MONEY AND THE ROW, ALL UNDER ONE LOCK ──────────────
+       *
+       * A second tap arriving while this one is still deciding finds the slot
+       * held, and is answered `already_generating` without paying for
+       * anything. That is what makes a double tap cost one photograph instead
+       * of two: the refusal happens BEFORE the money, not after it.
+       *
+       * If anything in here throws, the transaction rolls the charge back
+       * with it, so no Credits stay on hold against a photograph that was
+       * never recorded.
+       */
+      const slot = await inGenerationSlot(db, request.currentUser!.id, async (tx) => {
+        const charged = await chargePhoto(tx, opts.commerce, {
+          userId: request.currentUser!.id,
+          companionId: companion.id,
+          requestId: request.id,
+        });
+        if (!charged.ok) return { ok: false, refused: charged.refusal } as const;
 
-      let photo;
-      try {
-        photo = chosen
-          ? await createPhoto(db, id, {
+        const made = chosen
+          ? await createPhoto(tx, id, {
               prompt: outfitPhotoPrompt({
                 outfit: chosen,
                 companionId: companion.id,
@@ -405,28 +439,27 @@ export default async function myAiRoutes(
               outfit: chosen,
               offerClaim: charged.charge.kind === 'offer',
             })
-          : await createPhoto(db, id, {
+          : await createPhoto(tx, id, {
               prompt: body.prompt!,
               style: body.style,
               offerClaim: charged.charge.kind === 'offer',
             });
-      } catch (cause) {
-        /*
-         * The row could not even be written, so there is nothing to generate
-         * and nothing to settle later. Give back whatever was just taken
-         * rather than leaving Credits on hold against work that will never
-         * run. `settlePhotoCharge` returns a promotional photograph via the
-         * photo row, which does not exist here, so this takes the companion
-         * id and puts the count back directly.
-         */
-        await releasePhotoCharge(db, opts.commerce, charged.charge, id).catch((settleFailed) =>
-          request.log.error(
-            { cause: String(settleFailed) },
-            'my-ai: could not release a charge for a photo that was never recorded',
-          ),
-        );
-        throw cause;
+
+        return { ok: true, made, charge: charged.charge } as const;
+      });
+
+      if (slot.busy) {
+        return reply.code(409).send({
+          error: 'already_generating',
+          message: 'One photo is still being made. Give it a moment.',
+        });
       }
+      if (!slot.value.ok) {
+        const { status, error, message } = slot.value.refused;
+        return reply.code(status).send({ error, message });
+      }
+      const photo = slot.value.made;
+      const charged = { charge: slot.value.charge };
 
       // Not awaited: the response goes back now and the work continues behind
       // it. `runPhotoGeneration` never throws.

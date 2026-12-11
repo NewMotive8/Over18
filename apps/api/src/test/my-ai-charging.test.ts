@@ -220,16 +220,78 @@ describe('My AI pricing', () => {
       expect(photos.slice(deleted, deleted + 400)).toContain("return 'succeeded'");
     });
 
+    /*
+     * This used to be a hand-written release on the way out of a failed
+     * insert. It is now something stronger and harder to forget: the charge
+     * and the row are written in ONE transaction, so a photograph that could
+     * not be recorded takes its own charge down with it. There is no exit
+     * from the slot that leaves Credits on hold.
+     */
     it('gives back a reservation for a photo that was never even recorded', () => {
       const routes = read('../routes/my-ai.ts');
-      expect(routes).toContain('releasePhotoCharge');
+      const photos = read('../services/my-ai/my-ai-photos.ts');
+      // One transaction around the money and the row.
+      expect(routes).toContain('await inGenerationSlot(db, request.currentUser!.id, async (tx) => {');
+      expect(routes).toContain('await chargePhoto(tx,');
+      expect(routes).toContain('await createPhoto(tx,');
+      expect(photos).toContain('return inAccountSlot(db, {');
+      expect(read('../services/my-ai/my-ai-slot.ts')).toContain('db.transaction(async (outer) => {');
+      // And nothing is left reaching for a manual release.
+      expect(routes).not.toContain('releasePhotoCharge');
+    });
+
+    /*
+     * ── ONE PHOTOGRAPH AT A TIME, PER ACCOUNT ──────────────────────────────
+     *
+     * The count is per USER, and it is taken INSIDE the lock. Taken outside,
+     * it is only a read, and two taps arriving together would both see
+     * nothing in flight and both pay.
+     */
+    it('admits one photograph at a time for the whole account, not per companion', () => {
+      const slot = read('../services/my-ai/my-ai-slot.ts');
+      // The lock is taken on the ACCOUNT, and before anything is read.
+      expect(slot).toContain('pg_advisory_xact_lock');
+      expect(slot).toContain('${input.key}:${input.userId}');
+      expect(slot.indexOf('pg_advisory_xact_lock')).toBeLessThan(slot.indexOf('await input.busy(tx)'));
+
+      // And the question the photo flow asks under it counts across ALL of
+      // this user's companions, not just the one being photographed.
+      const photos = read('../services/my-ai/my-ai-photos.ts');
+      const wrapper = photos.indexOf('export async function inGenerationSlot');
+      const body = photos.slice(wrapper, wrapper + 600);
+      expect(body).toContain("key: 'my-ai-photo'");
+      expect(body).toContain('countGenerating(tx, userId)');
+    });
+
+    it('makes a companion under the same lock, so a double tap builds one', () => {
+      const routes = read('../routes/my-ai.ts');
+      expect(routes).toContain("key: 'my-ai-companion'");
+      const slotCall = routes.indexOf("key: 'my-ai-companion'");
+      const charge = routes.indexOf('await chargeCompanionCreation(');
+      const create = routes.indexOf('await createCompanion(tx,');
+      // Both the money and her row happen inside the slot.
+      expect(charge).toBeGreaterThan(slotCall);
+      expect(create).toBeGreaterThan(slotCall);
+    });
+
+    it('refuses the duplicate tap before it takes any money', () => {
+      const routes = read('../routes/my-ai.ts');
+      const slotCall = routes.indexOf('await inGenerationSlot(');
+      const charge = routes.indexOf('await chargePhoto(tx,');
+      // The photo flow's own refusal, which is the SECOND `already_generating`
+      // in this file -- the first belongs to making a companion.
+      const busy = routes.indexOf("error: 'already_generating'", slotCall);
+      expect(slotCall).toBeLessThan(busy);
+      // The charge sits inside the slot, so `busy` is answered without it.
+      expect(charge).toBeGreaterThan(slotCall);
+      expect(charge).toBeLessThan(busy);
     });
 
     it('charges only after ownership and readiness are settled', () => {
       const routes = read('../routes/my-ai.ts');
       const notYours = routes.indexOf("error: 'not_found', message: 'Companion not found.'");
       const notReady = routes.indexOf("error: 'companion_not_ready'");
-      const charge = routes.indexOf('const charged = await chargePhoto(');
+      const charge = routes.indexOf('const charged = await chargePhoto(tx,');
       expect(notYours).toBeLessThan(charge);
       expect(notReady).toBeLessThan(charge);
     });

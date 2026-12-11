@@ -1,7 +1,7 @@
 # My AI — acceptance testing on Staging
 
 **Where:** https://over18-web-staging-staging.up.railway.app
-**Deployed:** `cab8531` on `epic-11-ops`. API and Web both SUCCESS, 2026-12-11.
+**Deployed:** see the commit named in my report. API and Web both SUCCESS, 2026-12-11.
 **Feature freeze is in force.** Defects only, after this pass.
 
 The work is split. **Part 1 is yours** — customer experience and Admin
@@ -69,20 +69,29 @@ it.
 - [ ] Delete the profile photo → she falls back to her original picture, not a
       blank card.
 
-## 6 · Two at once, and being told twice (5 min)
+## 6 · One at a time, and being told once (5 min)
 
-*New section. The customer-visible half of concurrency and notifications.*
+*Corrected. Only ONE photo may be generating per account, whichever companion
+it is of. A duplicate tap must cost nothing at all.*
 
-- [ ] Make a **second companion**. Start a photo on her, then **immediately**
-      start one on the first companion.
-- [ ] Both cards show their own pending state. Neither blocks the other.
-- [ ] Each lands independently and goes to the **right** companion's gallery.
-- [ ] You are told about each one **once** — no repeat toast every few seconds.
+- [ ] Make a **second companion**. Start a photo on her.
+- [ ] While it is still being made, try to start one on the **first**
+      companion. **It is refused** — "One photo is still being made."
+- [ ] **Your balance has not moved** for the refused attempt.
+- [ ] If the refused attempt was on a companion with a **free** photo still
+      owing, **she still has it** — the refusal did not spend it.
+- [ ] **Double-tap** the confirm button on a photo. Exactly **one** photo is
+      made and you are charged **once**.
+- [ ] When the first finishes, the second companion's photo can be started
+      normally.
+- [ ] You are told about each photo **once** — no repeat toast every few seconds.
 - [ ] Leave a photo running, walk to Discover and back. **No toast for a photo
       you have already seen.**
-- [ ] If a generation **fails**: you are told it failed, **your balance is
-      back where it was**, and if it was the free one, **the offer returns**
-      with the original deadline (not a fresh 24 hours).
+- [ ] If a generation **fails**: you are told, **your balance is back where it
+      was**, and if it was the free one, **the offer returns** with the
+      original deadline (not a fresh 24 hours).
+- [ ] **Double-tap Create** on a new companion. Exactly **one** companion is
+      made.
 
 ## 7 · Admin — read-only configuration (3 min)
 
@@ -145,23 +154,27 @@ passing.** Each row names the guarantee and where it is proven.
 | A reservation is released even if the photo was never recorded | ✅ |
 | A **succeeded** render stays spent | ✅ |
 
-## Duplicate requests
+## Duplicate requests  *(corrected)*
 
 | Check | Result |
 |---|---|
-| Two taps on the free photo: spent **once**, the other is charged | ✅ |
+| Two taps on the free photo: spent **once**, never twice | ✅ |
 | Claimed by one conditional update, so two taps cannot both win | ✅ |
-| Two taps on a **priced** photo are two photos and **both are charged** | ✅ *new* |
-| Two concurrent charges never settle against one reservation | ✅ *new* |
+| Two taps on a **priced** photo → one photo, charged **once** | ✅ *corrected* |
+| The refused tap is refused **before** the money, so it costs nothing | ✅ *corrected* |
+| The refused tap does **not** spend her welcome photograph | ✅ *corrected* |
+| Two taps on **Create** → one companion, charged once | ✅ *new* |
 
-## Cross-character concurrency
+## Concurrency — one at a time, per account  *(corrected)*
 
 | Check | Result |
 |---|---|
-| Each companion's welcome photo is **hers** — one cannot spend another's | ✅ *new* |
-| Two companions charged at once debit **once each**, not once for both | ✅ *new* |
-| One with an offer and one without: free + paid, correctly | ✅ *new* |
-| Enough for one, asked for two at once → exactly one succeeds, **balance never goes negative** | ✅ *new* |
+| A second companion cannot be photographed while the first is | ✅ *corrected* |
+| The rule is per **account**, not per companion | ✅ *corrected* |
+| Another customer is **never** blocked by yours | ✅ *new* |
+| The slot reopens once the first photo finishes | ✅ *new* |
+| The check is taken **under the lock**, not before it | ✅ *new* |
+| A failure inside the slot rolls the charge back with it | ✅ *new* |
 
 ## Offer expiration
 
@@ -172,6 +185,9 @@ passing.** Each row names the guarantee and where it is proven.
 | Never offered to a companion who was never granted one | ✅ |
 | The deadline is judged on the **database** clock, not the container's | ✅ |
 | The client is sent the server's own clock to count against | ✅ |
+| The countdown can **never exceed** the configured duration | ✅ *new* |
+| ...nor on a device an hour, or five days, out of step | ✅ *new* |
+| It reaches zero at the deadline and never counts upward | ✅ *new* |
 
 ## Admin offer configuration & preservation of existing grants
 
@@ -182,6 +198,10 @@ passing.** Each row names the guarantee and where it is proven.
 | Every term is captured at the grant, not just the deadline | ✅ |
 | Eligibility is read once, at the grant | ✅ |
 | Offer and cap are **Admin settings, not constants** — no hardcoded price anywhere | ✅ |
+| A **real second publish** leaves a running window exactly where it was | ✅ *new* |
+| ...and the next companion gets the new terms, on the new clock | ✅ *new* |
+| Shortening the window cannot retroactively close an open one | ✅ *new* |
+| Withdrawing the promotion stops it being granted at all | ✅ *new* |
 
 ## Duplicate notifications
 
@@ -193,12 +213,28 @@ passing.** Each row names the guarantee and where it is proven.
 | A photo already finished when the screen opened is **never** announced | ✅ *new* |
 | Both her own page **and** chat hold these guards | ✅ *new* |
 
+## Simulated provider failure, end to end  *(new)*
+
+Driven for real against a **stubbed provider that refuses every call**, with
+the wallet and her offer read back from the database afterwards.
+
+| Check | Result |
+|---|---|
+| The photograph ends `failed` | ✅ |
+| A paying customer gets **every Credit back** | ✅ |
+| The welcome photograph comes back... | ✅ |
+| ...with **the window it had left**, not a fresh day | ✅ |
+| The account is freed to try again | ✅ |
+
 ## What I could not prove here, and why
 
-- **A real provider failure** cannot be forced on Staging on demand. The refund
-  and offer-return paths are proven against the charging service directly; the
-  live path is §6's last line, which is yours.
-- **A real 24-hour expiry** is not waited out. Expiry is proven by moving the
-  stored deadline, which is the same code path the clock reaches.
+- **A real OhAPI outage** cannot be summoned on Staging. The path is proven
+  end to end against a simulated refusal, which exercises the same code; the
+  live confirmation is §6's failure line, which is yours.
+- **A real 24-hour expiry** is not waited out. Expiry is proven with
+  controlled timestamps on the stored deadline — the same path the clock
+  reaches.
 - **I did not change the Staging ruleset.** Publishing a new version would
-  alter the environment you are about to test in. §8 is deliberately yours.
+  alter the environment you are about to test in, so §8 is deliberately yours.
+  The mechanism itself is now proven by two real publishes in an isolated
+  database.
