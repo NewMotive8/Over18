@@ -199,3 +199,49 @@ describe('a photograph being made while she is being talked to', () => {
     expect(page).toContain('navigate(`/my-ai/${id}`)');
   });
 });
+
+/*
+ * ── TOLD ONCE, NOT ONCE A POLL ────────────────────────────────────────────
+ *
+ * Both screens that announce a photograph poll every three seconds. The thing
+ * that stops a toast every three seconds is that the comparison needs the
+ * PREVIOUS status to have been 'generating' -- once it reads 'ready' on both
+ * sides it can never match again. These hold that shape on both screens,
+ * because it is the kind of condition somebody simplifies into a bug.
+ */
+describe('the same photograph is never announced twice', () => {
+  const screens = [
+    ['her own page', '../pages/MyAiCompanionPage.tsx'],
+    ['the chat screen', '../pages/MyAiChatPage.tsx'],
+  ] as const;
+
+  for (const [where, file] of screens) {
+    it(`announces a landing only against what was on screen before it, on ${where}`, () => {
+      const page = read(file);
+      expect(page).toMatch(/was\.get\(\w+\.id\) === 'generating'/);
+      // A photograph is announced only from inside the comparison, never from
+      // a bare "it is ready" test.
+      expect(page).not.toMatch(/if \(\w+\.status === 'ready'\) set[A-Za-z]*rrived/);
+    });
+
+    it(`announces at most one photograph per poll, on ${where}`, () => {
+      const page = read(file);
+      // `find`, not `filter`: two landing together is one notice, not two.
+      expect(page).toMatch(/const landed = \w+\.photos\.find\(/);
+      expect(page).not.toContain('photos.filter((photo) => photo.status === \'ready\'');
+    });
+
+    it(`holds one announcement at a time, on ${where}`, () => {
+      const page = read(file);
+      // A single slot, so a second landing replaces the notice rather than
+      // stacking another toast on top of it.
+      expect(page).toMatch(/const \[arrived, setArrived\] = useState<MyAiPhoto \| null>\(null\)/);
+    });
+
+    it(`says nothing about a photograph that was already finished, on ${where}`, () => {
+      const page = read(file);
+      // The first load has nothing to compare against and must not announce.
+      expect(page).toContain('if (before) {');
+    });
+  }
+});
