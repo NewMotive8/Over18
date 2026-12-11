@@ -220,21 +220,29 @@ describe('My AI pricing', () => {
       expect(photos.slice(deleted, deleted + 400)).toContain("return 'succeeded'");
     });
 
+    /*
+     * This used to be a hand-written release on the way out of a failed
+     * insert. It is now something stronger and harder to forget: the charge
+     * and the row are written in ONE transaction, so a photograph that could
+     * not be recorded takes its own charge down with it. There is no exit
+     * from the slot that leaves Credits on hold.
+     */
     it('gives back a reservation for a photo that was never even recorded', () => {
       /*
        * THE DATABASE DOES THIS NOW, not a hand-rolled compensation.
        *
-       * The charge and the row are written in ONE transaction, so a failure
-       * to record the photograph rolls the reservation back with it -- there
-       * is no window in which Credits are held against work that will never
-       * run, and no release for anybody to forget to call. Exercised for real
-       * against Postgres in `my-ai-money.test.ts`; this holds the shape.
+       * The charge and the row are written in ONE transaction -- the slot's --
+       * so a failure to record the photograph rolls the reservation back with
+       * it. There is no window in which Credits are held against work that
+       * will never run, and no release for a second exit path to forget.
+       * Exercised for real against Postgres in `my-ai-money.test.ts`; this
+       * holds the shape.
        */
       const photos = read('../services/my-ai/my-ai-photos.ts');
-      const start = photos.indexOf('export async function startPhotoRender');
-      const body = photos.slice(start);
-      expect(body).toContain('return db.transaction(async (tx) => {');
-      // Both inside it, and the charge before the row.
+      const body = photos.slice(photos.indexOf('export async function startPhotoRender'));
+      expect(read('../services/my-ai/my-ai-slot.ts')).toContain('db.transaction(async (outer) => {');
+      expect(body).toContain('await inGenerationSlot<Made>(');
+      // Both the money and the row take the slot's transaction, and in order.
       expect(body.indexOf('await chargePhoto(tx,')).toBeLessThan(
         body.indexOf('await createPhoto(tx,'),
       );
@@ -243,6 +251,94 @@ describe('My AI pricing', () => {
       // Matched on the syntax, not the word, which also appears in the note
       // explaining why there is none.
       expect(body.slice(0, body.indexOf("return { kind: 'started'"))).not.toMatch(/\}\s*catch/);
+      // And nothing anywhere is left reaching for a manual release.
+      expect(read('../routes/my-ai.ts')).not.toContain('releasePhotoCharge');
+    });
+
+    /*
+     * ── ONE PHOTOGRAPH AT A TIME, PER ACCOUNT ──────────────────────────────
+     *
+     * The count is per USER, and it is taken INSIDE the lock. Taken outside,
+     * it is only a read, and two taps arriving together would both see
+     * nothing in flight and both pay.
+     */
+    it('admits one photograph at a time for the whole account, not per companion', () => {
+      const slot = read('../services/my-ai/my-ai-slot.ts');
+      // The lock is taken on the ACCOUNT, and before anything is read.
+      expect(slot).toContain('pg_advisory_xact_lock');
+      expect(slot).toContain('${input.key}:${input.userId}');
+      expect(slot.indexOf('pg_advisory_xact_lock')).toBeLessThan(slot.indexOf('await input.busy(tx)'));
+
+      // And the question the photo flow asks under it counts across ALL of
+      // this user's companions, not just the one being photographed.
+      const photos = read('../services/my-ai/my-ai-photos.ts');
+      const wrapper = photos.indexOf('export async function inGenerationSlot');
+      const body = photos.slice(wrapper, wrapper + 900);
+      expect(body).toContain("key: 'my-ai-photo'");
+      expect(body).toContain('countGenerating(tx, userId)');
+    });
+
+    it('has exactly one place that takes the lock', () => {
+      /*
+       * Written after a near-miss: this fix and an identical one landed on two
+       * branches at once, and the merge briefly carried TWO advisory locks on
+       * two different keys -- which is worse than one, because each would have
+       * served half the callers and neither would have excluded the other.
+       */
+      const files = [
+        '../routes/my-ai.ts',
+        '../services/my-ai/my-ai-photos.ts',
+        '../services/my-ai/my-ai-service.ts',
+        '../services/my-ai/my-ai-charging.ts',
+      ];
+      for (const file of files) expect(read(file)).not.toContain('pg_advisory_xact_lock');
+      const slot = read('../services/my-ai/my-ai-slot.ts');
+      // Exactly one call, in exactly this file.
+      expect(slot.split('pg_advisory_xact_lock')).toHaveLength(2);
+    });
+
+    it('makes a companion under its own key, so the two queue apart', () => {
+      /*
+       * Companions and photographs have separate counters, so somebody
+       * waiting on a portrait is not thereby barred from asking for a
+       * photograph. One lock key for both would serialise the decisions
+       * without making either answer more correct.
+       */
+      const service = read('../services/my-ai/my-ai-service.ts');
+      const body = service.slice(service.indexOf('export async function startCompanion'));
+      expect(body).toContain("key: 'my-ai-companion'");
+      const slotCall = body.indexOf('await inAccountSlot(');
+      const charge = body.indexOf('await chargeCompanionCreation(');
+      const create = body.indexOf('createCompanion(tx,');
+      // Both the money and her row happen inside the slot.
+      expect(charge).toBeGreaterThan(slotCall);
+      expect(create).toBeGreaterThan(slotCall);
+    });
+
+    it('refuses the duplicate tap before it takes any money', () => {
+      /*
+       * The order inside the lock, which is the whole reason a double tap
+       * costs one photograph instead of two: the refusal happens BEFORE the
+       * charge, not after it. And the replay check comes first of all, or a
+       * retried request is told it is a second render instead of being given
+       * the photograph it already made.
+       */
+      const slot = read('../services/my-ai/my-ai-slot.ts');
+      const done = slot.indexOf('await input.done(tx)');
+      const busy = slot.indexOf('await input.busy(tx)');
+      const run = slot.indexOf('await input.run(tx)');
+      expect(done).toBeLessThan(busy);
+      expect(busy).toBeLessThan(run);
+
+      // The photo flow's charge is inside `run`, so `busy` is answered without
+      // it -- a refused tap spends nothing.
+      const photos = read('../services/my-ai/my-ai-photos.ts');
+      const body = photos.slice(photos.indexOf('export async function startPhotoRender'));
+      expect(body.indexOf('async (tx) => {')).toBeLessThan(body.indexOf('await chargePhoto(tx,'));
+      // The replay is distinguished by the caller's own tag, so the slot has
+      // no third outcome and no other caller's result type is widened by it.
+      expect(body).toContain("slot.value.ok === 'replayed'");
+      expect(body).toContain("{ ok: 'replayed' as const, photo: already }");
     });
 
     it('charges only after ownership and readiness are settled', () => {
@@ -260,24 +356,7 @@ describe('My AI pricing', () => {
       expect(notReady).toBeLessThan(start);
       // And nothing charges in the route any more, so there is no second path.
       expect(routes).not.toContain('await chargePhoto(');
-    });
-
-    it('refuses a second concurrent render before it charges for one', () => {
-      /*
-       * The order inside the lock. A request refused as concurrent must not
-       * have reserved Credits on the way to being refused -- and the replay
-       * check has to come FIRST of all, or a retried request is told it is a
-       * second render instead of being given the photograph it already made.
-       */
-      const photos = read('../services/my-ai/my-ai-photos.ts');
-      const body = photos.slice(photos.indexOf('export async function startPhotoRender'));
-      const lock = body.indexOf('pg_advisory_xact_lock');
-      const replay = body.indexOf("return { kind: 'replayed'");
-      const concurrent = body.indexOf("error: 'already_generating'");
-      const charge = body.indexOf('await chargePhoto(tx,');
-      expect(lock).toBeLessThan(replay);
-      expect(replay).toBeLessThan(concurrent);
-      expect(concurrent).toBeLessThan(charge);
+      expect(routes).not.toContain('await chargeCompanionCreation(');
     });
   });
 

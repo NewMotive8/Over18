@@ -177,7 +177,13 @@ export default async function myAiRoutes(
        * without this a user can hold the button and run up a bill as fast as
        * the network allows. It is not a pricing decision — that is still open
        * — it is the floor under one.
+       *
+       * Asked under the account's lock, below, rather than here: as a bare
+       * read it could not stop the request racing it, and two taps arriving
+       * together would both find nothing being made, both pay, and both
+       * build a companion.
        */
+
       /*
        * CREATION IS FREE UNTIL SOMEONE PRICES IT. `readMyAiEconomy` answers
        * `{ok:false, reason:'free'}` for an absent or disabled cost.
@@ -335,6 +341,12 @@ export default async function myAiRoutes(
           message: 'She is not ready for new photos yet.',
         });
       }
+
+      /*
+       * The one-at-a-time check happens inside `startPhotoRender`'s slot,
+       * where it is race-free. Asking here as well would only widen the
+       * window between the answer and the claim.
+       */
 
       /*
        * ── AN OUTFIT BECOMES A SENTENCE HERE, AND ONLY HERE ─────────────────

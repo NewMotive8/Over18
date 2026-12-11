@@ -79,6 +79,24 @@ Accept: needs your eyes on Staging (see `my-ai-acceptance-checklist.md`).
 
 ---
 
+## Corrections applied 2026-12-11 (after review)
+
+Two approved requirements were being met per COMPANION where they should have
+been per ACCOUNT. Both are corrected, and the tests that encoded the old
+behaviour were wrong and have been rewritten.
+
+| # | Correction | Was | Now |
+|---|---|---|---|
+| X1 | One active photo generation per **account** | The route checked per user, but with a plain read — two taps arriving together both passed | Check, charge and insert run under a per-account advisory lock; the second tap is refused before it reaches the money |
+| X2 | Duplicate taps never double-charge | Two taps on a **priced** photo made two photos and took two payments | One photo, charged once; the refused tap spends neither Credits nor her free photograph |
+| X3 | Same for **creating a companion** | Same read-then-write race, and creation is charged too | Same lock, its own key |
+
+Mechanism: `apps/api/src/services/my-ai/my-ai-slot.ts`. The lock is taken
+before the wallet's own locks and nothing takes them in the other order, so it
+cannot deadlock. Everything inside shares one transaction, so a failure rolls
+the charge back — which replaced a hand-written release that could be
+forgotten.
+
 ## Still outstanding
 
 | # | Item | Owner | Note |
@@ -97,4 +115,6 @@ Accept: needs your eyes on Staging (see `my-ai-acceptance-checklist.md`).
   any form.
 - **Full API regression not re-run.** Per the agreed test cadence that happens
   once at a release gate, not per change. The My AI suites were run in full:
-  **178 API + 111 web = 289 tests, all passing**, against a real Postgres.
+  **193 API + 124 web tests, all passing**, against a real Postgres, plus the
+  three adjacent economy suites (**154 tests**) because the corrections touch
+  the charging path.

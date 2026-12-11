@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import type { MyAiPhoto } from '@over18/shared';
 import { MY_AI_REFERENCE_PHOTO_ID } from '@over18/shared';
 import type { Db, Queryable } from '../../db/client.js';
@@ -10,8 +10,14 @@ import {
 } from '../../db/schema.js';
 import type { CommerceEnv, MyAiEnv } from '../../env.js';
 import { downloadImage, removeImage } from './media.js';
-import { chargePhoto, settlePhotoCharge, type PhotoCharge } from './my-ai-charging.js';
+import {
+  chargePhoto,
+  settlePhotoCharge,
+  type PhotoCharge,
+  type PhotoChargeRefusal,
+} from './my-ai-charging.js';
 import { OhRequestError, generateImage, getJobStatus } from './oh-client.js';
+import { inAccountSlot } from './my-ai-slot.js';
 
 /**
  * My AI — the photographs a user asks for of a companion they already have.
@@ -106,6 +112,34 @@ export async function getPhoto(
   return row?.photo ?? null;
 }
 
+/**
+ * One photograph at a time, for the whole account.
+ *
+ * The lock, and why it is a lock, live in `my-ai-slot.ts`. This is only the
+ * question it asks: has this customer got a photograph in flight already, of
+ * any of her companions?
+ *
+ * `done` is passed through for callers that name their requests -- see
+ * `startPhotoRender`, which is the only caller that does, and the only place
+ * the photo flow's key and question are written down. Everything that starts
+ * a photograph goes through here, so there is one answer to "is this customer
+ * already making one?" rather than one per call site.
+ */
+export async function inGenerationSlot<T>(
+  db: Db,
+  userId: string,
+  run: (tx: Db) => Promise<T>,
+  done?: (tx: Db) => Promise<T | null>,
+): Promise<{ busy: true } | { busy: false; value: T }> {
+  return inAccountSlot<T>(db, {
+    key: 'my-ai-photo',
+    userId,
+    done,
+    busy: async (tx) => (await countGenerating(tx, userId)) > 0,
+    run,
+  });
+}
+
 /** Every photograph this user currently has in flight, across all companions. */
 export async function countGenerating(db: Queryable, userId: string): Promise<number> {
   const rows = await db
@@ -153,38 +187,29 @@ export async function createPhoto(
 /**
  * ── STARTING A RENDER: ONE AT A TIME, AND ONCE PER INTENTION ─────────────────
  *
- * Everything that must not interleave happens inside ONE transaction, under a
- * per-account advisory lock. The old shape read the count, then charged, then
- * inserted, with nothing holding the three together -- so two requests
- * arriving at the same moment both read zero outstanding renders, both passed
- * the guard, and both went to the provider. The entitlement itself survived
- * that (its claim is a conditional update, and only one request can win it),
- * but the loser was charged the ordinary price for a second photograph nobody
- * asked for. The guard was a floor against holding the button, not a lock.
+ * Two rules, one lock. The slot and the reason it is a lock live in
+ * `my-ai-slot.ts`; this is the decision taken inside it, in an order that
+ * matters, kept here rather than in the route so that nobody rearranges it
+ * while editing HTTP concerns:
  *
- * THE ORDER INSIDE MATTERS, and each step is here rather than in the route so
- * that it cannot be reordered by somebody editing HTTP concerns:
+ *   1. Has this request already been honoured? Answer with the photograph it
+ *      made. FIRST, because a retry usually arrives while the original is
+ *      still running -- ask the slot question before this one and every retry
+ *      becomes a 409 for work the customer has already paid for.
+ *   2. Is a render already in flight for this account? Refuse, before any
+ *      money moves: a refusal after payment is a slower way to charge twice.
+ *   3. Charge.
+ *   4. Write the row.
  *
- *   1. Lock the account. Everything below is serialised per customer.
- *   2. Look for this request's own photograph. A replay must find what the
- *      first attempt made, NOT be refused as a concurrent render -- which is
- *      exactly what it would get if this came after step 3.
- *   3. Refuse a second concurrent render.
- *   4. Charge, now that nothing below can refuse a request that has moved
- *      money.
- *   5. Write the row.
+ * All of it in the slot's transaction, so a failure rolls the charge back with
+ * it -- no window in which Credits are held against work that was never
+ * recorded, and no hand-written release for a second exit path to forget.
  *
- * A failure anywhere rolls the whole thing back, the charge included, which is
- * stronger than the hand-rolled release the route used to need: there is no
- * window in which Credits are held against work that was never recorded.
- *
- * The lock is transaction-scoped, so it is released by the commit. No network
- * call happens inside -- the provider is called after the response goes back --
- * so the lock is held for the length of a few local statements.
- *
- * DEADLOCK: `beginPaidAction` takes its own advisory lock on (user, key).
- * Ours is always taken first and by nothing else, so the two are always
- * acquired in the same order and cannot cycle.
+ * THE ROUTE CALLS THIS, AND SO DO ITS TESTS. The photos endpoint refuses with
+ * 503 when no provider is configured, before the money, so a route-level test
+ * in a provider-less suite never reaches any of this -- and a test that
+ * re-implements the body inside a slot callback is asserting about a copy. One
+ * function, one path, tested where it lives.
  */
 export type StartPhotoOutcome =
   /** Recorded and charged. The caller starts the provider render. */
@@ -197,9 +222,23 @@ export type StartPhotoOutcome =
   /** Refused, with the answer the route should send. */
   | { kind: 'refused'; status: number; error: string; message: string };
 
-/** One advisory lock per account: "this customer is starting a generation". */
-export function generationLockKey(userId: string): string {
-  return `my-ai-generation:${userId}`;
+/** The photograph this request already made, if it made one. */
+async function photoForRequest(
+  db: Queryable,
+  companionId: string,
+  requestKey: string,
+): Promise<UserCompanionPhotoRow | null> {
+  const [row] = await db
+    .select()
+    .from(userCompanionPhotos)
+    .where(
+      and(
+        eq(userCompanionPhotos.companionId, companionId),
+        eq(userCompanionPhotos.requestKey, requestKey),
+      ),
+    )
+    .limit(1);
+  return row ?? null;
 }
 
 export async function startPhotoRender(
@@ -216,66 +255,63 @@ export async function startPhotoRender(
     outfit?: string | null;
   },
 ): Promise<StartPhotoOutcome> {
-  return db.transaction(async (tx) => {
-    await tx.execute(
-      sql`select pg_advisory_xact_lock(hashtextextended(${generationLockKey(input.userId)}, 0))`,
-    );
+  /*
+   * The three things that can come out of the slot, named by the caller rather
+   * than by the slot: started, already-honoured, or refused for want of money.
+   * A concurrent render is the slot's own `busy`, which is a fourth.
+   */
+  type Made =
+    | { ok: true; photo: UserCompanionPhotoRow; charge: PhotoCharge }
+    | { ok: 'replayed'; photo: UserCompanionPhotoRow }
+    | { ok: false; refusal: PhotoChargeRefusal };
 
-    /*
-     * HER OWN REQUEST, IF IT HAS ALREADY BEEN HONOURED.
-     *
-     * Read under the lock, so two copies of one submission arriving together
-     * cannot both miss it; the partial unique index is the backstop if they
-     * somehow did. Scoped to the companion, which is where the key is scoped
-     * in the request path too.
-     */
-    if (input.requestKey !== null) {
-      const [already] = await tx
-        .select()
-        .from(userCompanionPhotos)
-        .where(
-          and(
-            eq(userCompanionPhotos.companionId, input.companionId),
-            eq(userCompanionPhotos.requestKey, input.requestKey),
-          ),
-        )
-        .limit(1);
-      if (already) return { kind: 'replayed', photo: already };
-    }
+  const slot = await inGenerationSlot<Made>(
+    db,
+    input.userId,
+    async (tx) => {
+      const charged = await chargePhoto(tx, commerce, {
+        userId: input.userId,
+        companionId: input.companionId,
+        requestId: input.requestId ?? null,
+      });
+      if (!charged.ok) return { ok: false as const, refusal: charged.refusal };
 
-    if ((await countGenerating(tx, input.userId)) > 0) {
-      return {
-        kind: 'refused',
-        status: 409,
-        error: 'already_generating',
-        message: 'One photo is still being made. Give it a moment.',
-      };
-    }
+      /*
+       * No try/catch. A failure here throws out of the slot's transaction,
+       * which rolls back the claim and the Credit hold together -- the release
+       * the route used to perform by hand, done by the database instead.
+       */
+      const photo = await createPhoto(tx, input.companionId, {
+        prompt: input.prompt,
+        style: input.style,
+        outfit: input.outfit ?? null,
+        offerClaim: charged.charge.kind === 'offer',
+        requestKey: input.requestKey,
+      });
+      return { ok: true as const, photo, charge: charged.charge };
+    },
+    input.requestKey === null
+      ? undefined
+      : async (tx) => {
+          const already = await photoForRequest(tx, input.companionId, input.requestKey!);
+          return already === null ? null : { ok: 'replayed' as const, photo: already };
+        },
+  );
 
-    const charged = await chargePhoto(tx, commerce, {
-      userId: input.userId,
-      companionId: input.companionId,
-      requestId: input.requestId ?? null,
-    });
-    if (!charged.ok) {
-      const { status, error, message } = charged.refusal;
-      return { kind: 'refused', status, error, message };
-    }
-
-    /*
-     * No try/catch around this. A failure here throws out of the transaction,
-     * which rolls back the claim and the Credit hold together -- the release
-     * the route used to perform by hand, done by the database instead.
-     */
-    const photo = await createPhoto(tx, input.companionId, {
-      prompt: input.prompt,
-      style: input.style,
-      outfit: input.outfit ?? null,
-      offerClaim: charged.charge.kind === 'offer',
-      requestKey: input.requestKey,
-    });
-    return { kind: 'started', photo, charge: charged.charge };
-  });
+  if (slot.busy) {
+    return {
+      kind: 'refused',
+      status: 409,
+      error: 'already_generating',
+      message: 'One photo is still being made. Give it a moment.',
+    };
+  }
+  if (slot.value.ok === 'replayed') return { kind: 'replayed', photo: slot.value.photo };
+  if (!slot.value.ok) {
+    const { status, error, message } = slot.value.refusal;
+    return { kind: 'refused', status, error, message };
+  }
+  return { kind: 'started', photo: slot.value.photo, charge: slot.value.charge };
 }
 
 export async function deletePhoto(

@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import type { MyAiCompanion, MyAiDraft } from '@over18/shared';
 import type { Db, Queryable } from '../../db/client.js';
 import { userCompanions, type UserCompanionRow } from '../../db/schema.js';
@@ -6,7 +6,8 @@ import type { CommerceEnv, MyAiEnv } from '../../env.js';
 import { downloadImage, removeImage } from './media.js';
 import { chargeCompanionCreation } from './my-ai-charging.js';
 import { grantFrom, offerEligible, readMyAiEconomy } from './my-ai-economy.js';
-import { generationLockKey, photoPathsFor } from './my-ai-photos.js';
+import { photoPathsFor } from './my-ai-photos.js';
+import { inAccountSlot } from './my-ai-slot.js';
 import { toOhPayload, type OhCharacterPayload } from './oh-mapping.js';
 import {
   generateCharacter,
@@ -671,21 +672,19 @@ export async function deletePortrait(
 /**
  * ── STARTING A COMPANION: ONE AT A TIME, ATOMICALLY ─────────────────────────
  *
- * The same defect the photograph path had, and the same fix. Reading the
- * outstanding count and then inserting is two statements, and two requests
- * arriving together both read zero and both insert -- so the brake that exists
- * because each render costs real money at the provider could be walked past by
- * anybody with two tabs.
+ * The same two statements the photograph path had -- read the count, then
+ * insert -- and the same race: two requests arriving together both read zero
+ * and both build a companion, each charged. So the question is asked inside
+ * the account's slot, which also holds the charge and her row.
  *
- * The lock is the SAME key the photograph path takes, so "this customer is
- * starting a generation" means one thing across both. A companion and a
- * photograph still count separately -- they are separate counters, and a
- * customer waiting on her portrait is not thereby barred from nothing -- but
- * the two requests cannot interleave while deciding.
+ * ITS OWN KEY. Companions and photographs queue apart, as they always did:
+ * the counters are separate, and somebody waiting on a portrait is not
+ * thereby barred from asking for a photograph.
  *
- * Creation is not deduplicated by a request key. A photograph is one
- * intention repeated; a companion is a form submission the wizard holds until
- * it is answered, and the one-at-a-time guard already stops a second one.
+ * No request key here. A photograph is one intention a customer may repeat by
+ * tapping again; a companion is a form the wizard holds until it is answered,
+ * and the slot already refuses a second submission while the first is
+ * running.
  */
 export async function startCompanion(
   db: Db,
@@ -695,28 +694,36 @@ export async function startCompanion(
   | { kind: 'started'; companion: UserCompanionRow }
   | { kind: 'refused'; status: number; error: string; message: string }
 > {
-  return db.transaction(async (tx) => {
-    await tx.execute(
-      sql`select pg_advisory_xact_lock(hashtextextended(${generationLockKey(input.userId)}, 0))`,
-    );
-
-    const mine = await listCompanions(tx, input.userId);
-    if (mine.some((row) => row.status === 'generating')) {
-      return {
-        kind: 'refused',
-        status: 409,
-        error: 'already_generating',
-        message: 'One of your companions is still being created. Give her a moment.',
-      };
-    }
-
-    if (input.chargeable) {
-      const paid = await chargeCompanionCreation(tx, commerce, input.userId, input.requestId ?? null);
-      if (!paid.ok) {
-        return { kind: 'refused', status: paid.status, error: paid.error, message: paid.message };
+  const slot = await inAccountSlot(db, {
+    key: 'my-ai-companion',
+    userId: input.userId,
+    busy: async (tx) =>
+      (await listCompanions(tx, input.userId)).some((row) => row.status === 'generating'),
+    run: async (tx) => {
+      if (input.chargeable) {
+        const paid = await chargeCompanionCreation(
+          tx,
+          commerce,
+          input.userId,
+          input.requestId ?? null,
+        );
+        if (!paid.ok) return { ok: false as const, refused: paid };
       }
-    }
-
-    return { kind: 'started', companion: await createCompanion(tx, input.userId, input.draft) };
+      return { ok: true as const, made: await createCompanion(tx, input.userId, input.draft) };
+    },
   });
+
+  if (slot.busy) {
+    return {
+      kind: 'refused',
+      status: 409,
+      error: 'already_generating',
+      message: 'One of your companions is still being created. Give her a moment.',
+    };
+  }
+  if (!slot.value.ok) {
+    const { status, error, message } = slot.value.refused;
+    return { kind: 'refused', status, error, message };
+  }
+  return { kind: 'started', companion: slot.value.made };
 }

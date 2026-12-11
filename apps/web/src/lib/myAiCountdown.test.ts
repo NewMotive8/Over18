@@ -18,6 +18,49 @@ import {
  */
 describe('the free-photo countdown', () => {
   describe('borrowing the server’s clock', () => {
+    /*
+     * ── IT CAN NEVER PROMISE MORE TIME THAN WAS CONFIGURED ─────────────────
+     *
+     * The deadline is the instant she was finished plus the window, so the
+     * time left is at most the window itself. The thing that could break it
+     * is the skew correction: a device far enough behind could, if the
+     * correction had the wrong sign, be told its window is longer than the
+     * operator ever offered. These pin the ceiling from both directions.
+     */
+    const WINDOW_MS = 24 * 60 * 60 * 1000;
+
+    for (const [device, driftMs] of [
+      ['a device in step with the server', 0],
+      ['a device running an hour slow', -60 * 60 * 1000],
+      ['a device running an hour fast', 60 * 60 * 1000],
+      ['a device whose clock is days out', 5 * 24 * 60 * 60 * 1000],
+    ] as const) {
+      it(`never shows more than the configured window on ${device}`, () => {
+        const serverNow = Date.UTC(2026, 5, 1, 12, 0, 0);
+        const madeAt = serverNow;
+        const expiresAt = new Date(madeAt + WINDOW_MS).toISOString();
+
+        // The clock is sampled with the device's own drift in play.
+        const clock = serverClockFrom(new Date(serverNow).toISOString(), serverNow + driftMs);
+
+        // Read it again at the same instant, and later in the window.
+        for (const elapsed of [0, 1, 60_000, WINDOW_MS / 2, WINDOW_MS - 1]) {
+          const left = msUntil(expiresAt, clock, serverNow + driftMs + elapsed);
+          expect(left).toBeLessThanOrEqual(WINDOW_MS);
+          expect(left).toBe(WINDOW_MS - elapsed);
+        }
+      });
+    }
+
+    it('reaches zero at the deadline and never counts upward past it', () => {
+      const serverNow = Date.UTC(2026, 5, 1, 12, 0, 0);
+      const expiresAt = new Date(serverNow + WINDOW_MS).toISOString();
+      const clock = serverClockFrom(new Date(serverNow).toISOString(), serverNow);
+
+      expect(msUntil(expiresAt, clock, serverNow + WINDOW_MS)).toBe(0);
+      expect(msUntil(expiresAt, clock, serverNow + WINDOW_MS + 60_000)).toBe(0);
+    });
+
     it('measures against the server, not the device', () => {
       /*
        * THE CASE THIS EXISTS FOR. A phone two minutes fast would otherwise
