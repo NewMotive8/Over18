@@ -70,6 +70,33 @@ const POLL_MAX_ATTEMPTS = 60;
 const outstanding = (c: MyAiCompanion) =>
   c.status === 'generating' || c.portraitStatus === 'pending';
 
+/**
+ * IS THERE STILL ANYTHING IN THIS LIST WORTH ASKING AGAIN FOR?
+ *
+ * ── ONE PREDICATE, BECAUSE TWO NEARLY-IDENTICAL ONES DEADLOCK ──────────────
+ *
+ * The screen and the poll have to agree about what "still waiting" means. For
+ * a while they did not: the screen waited for the provider SAVE, and the poll
+ * stopped at `outstanding`, which ends one beat earlier when her PORTRAIT
+ * lands. The poll would stop, `waiting` was already true so the effect never
+ * re-ran, and the handover sat on a screen whose data could no longer change.
+ * Measured on staging: frozen at 2m53s against a companion the database had
+ * finished with. Only the skip got anybody out.
+ *
+ * So both read this. `outstanding` covers everybody on the list; the second
+ * half covers the one this visit just made, who is waiting on a save that no
+ * status field of hers reports directly.
+ */
+const unsettled = (list: MyAiCompanion[], justMade: string | null) => {
+  if (list.some(outstanding)) return true;
+  if (justMade === null) return false;
+  const her = list.find((c) => c.id === justMade);
+  return (
+    her !== undefined &&
+    stillSettling({ portraitStatus: her.portraitStatus, canAddPhotos: her.canAddPhotos })
+  );
+};
+
 export default function MyAiPage() {
   const { user } = useAuth();
   const [companions, setCompanions] = useState<MyAiCompanion[] | null>(null);
@@ -229,7 +256,11 @@ export default function MyAiPage() {
         if (serverTime) setClock(serverClockFrom(serverTime));
         if (!live.current) return;
         setCompanions(next);
-        if (!next.some(outstanding)) return;
+        /*
+         * Against the FRESH list and the same rule the screen uses. Stopping
+         * on `outstanding` alone is what froze the handover: see `unsettled`.
+         */
+        if (!unsettled(next, justMade)) return;
       } catch {
         // A blip between polls is not a failure; the attempt cap ends it.
       }
@@ -239,7 +270,7 @@ export default function MyAiPage() {
     };
     timer = window.setTimeout(tick, POLL_INTERVAL_MS);
     return () => window.clearTimeout(timer);
-  }, [waiting]);
+  }, [waiting, justMade]);
 
   const submit = async (draft: MyAiDraft) => {
     /*

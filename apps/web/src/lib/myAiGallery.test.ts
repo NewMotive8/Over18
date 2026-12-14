@@ -753,6 +753,25 @@ describe('the handover from the wizard', () => {
     expect(file).toContain('const waiting = (companions?.some(outstanding) ?? false) || handingOver;');
   });
 
+  /**
+   * THE FROZEN HANDOVER, which staging caught and this suite had not.
+   *
+   * The screen waited for the provider save; the poll stopped one beat
+   * earlier, when her portrait landed. `waiting` was already true, so the
+   * effect never re-ran, and the handover sat against data that could no
+   * longer change -- measured frozen at 2m53s on a companion the database had
+   * finished with. The bug was not in either condition; it was in there being
+   * TWO of them. So the test is that there is one.
+   */
+  it('polls on the same rule the screen waits on, not a shorter one', () => {
+    const file = page();
+    expect(file).toContain('if (!unsettled(next, justMade)) return;');
+    // The old stop condition must not come back.
+    expect(file).not.toContain('if (!next.some(outstanding)) return;');
+    // And the effect re-reads justMade, so it restarts when that changes.
+    expect(file).toContain('}, [waiting, justMade]);');
+  });
+
   it('shows the invitation only after the wait, never during it', () => {
     // The waiting screen returns, so the grid and its sheet are unreachable
     // until she has settled. Ordering, pinned: a sheet over a spinner is

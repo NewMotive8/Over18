@@ -585,7 +585,7 @@ describe('nobody loses her while she is made', () => {
       'const waiting = (companions?.some(outstanding) ?? false) || handingOver;',
     );
     expect(source).toContain('if (!waiting) return;');
-    expect(source).toContain('if (!next.some(outstanding)) return;');
+    expect(source).toContain('if (!unsettled(next, justMade)) return;');
     // And it is bounded: an unbounded poll is a tab that heats a phone.
     expect(source).toContain('attempts < POLL_MAX_ATTEMPTS');
   });
