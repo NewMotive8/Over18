@@ -358,7 +358,7 @@ describe('what she wears, and where she stands', () => {
         { figure: 'slim', breasts: 'huge', butt: 'small' }, // one top choice is enough
         { figure: 'curvy', breasts: 'large', butt: 'large' },
       ] as Partial<MyAiAttributes>[]) {
-        expect(framingOf(over)).toContain('head and shoulders in scale with her figure');
+        expect(framingOf(over)).toContain('head neck and shoulders in scale with her figure');
       }
     });
 
@@ -411,7 +411,7 @@ describe('what she wears, and where she stands', () => {
       for (const outfit of KNOWN_OUTFITS) {
         expect(
           outfitPhotoPrompt({ outfit, companionId: 'c-1', attributes: full }),
-        ).toContain('head and shoulders in scale with her figure');
+        ).toContain('head neck and shoulders in scale with her figure');
       }
     });
   });

@@ -772,8 +772,17 @@ export function framingFor(attributes: MyAiAttributes): string {
   /*
    * Said as a quality she HAS, not as a fault to avoid: these models answer
    * to what a picture is, and a negation tends to summon the thing it names.
+   *
+   * The neck is named because it is the join: a default-scale head above an
+   * enlarged torso meets it through a neck, and a neck left out of the
+   * instruction is where the mismatch shows.
+   *
+   * No comma inside the clause, deliberately. The provider's prompt is read
+   * as a comma-separated list of phrases, so "head, neck and shoulders"
+   * would break one instruction into two fragments and the scale would stop
+   * applying to the head.
    */
-  return `${FRAMING}, natural proportions, her head and shoulders in scale with her figure`;
+  return `${FRAMING}, natural proportions, her head neck and shoulders in scale with her figure`;
 }
 
 export function openingPhotoPrompt(input: { name: string; attributes: MyAiAttributes }): string {
