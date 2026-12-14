@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   serverClockFrom,
   type MyAiCompanion,
@@ -115,6 +115,8 @@ export default function MyAiPage() {
     economy.status === 'ready' && economy.overview.commercial.wallet.available
       ? economy.overview.commercial.wallet.value.spendable
       : null;
+
+  const navigate = useNavigate();
 
   /** Set on unmount so a poll in flight cannot update a dead component. */
   const live = useRef(true);
@@ -316,6 +318,28 @@ export default function MyAiPage() {
        */
       rememberDressPromptDismissed(companionId);
       setJustMade(null);
+      /*
+       * AND ONLY NOW, HER PAGE.
+       *
+       * Accepting has to leave something visible behind, and the grid cannot
+       * show it: a tile knows about her PORTRAIT, not about a wardrobe
+       * photograph being made, and the companion record carries no status for
+       * one. Closing the sheet onto the grid would look exactly like closing
+       * it onto nothing for the minute the render takes.
+       *
+       * Her page is where that photograph is going to live, and it already
+       * draws it developing in the gallery. The order matters: the row is
+       * committed before we move, so her page's load() finds the photograph
+       * 'generating' and keeps the watch rather than releasing a slot it
+       * cannot see. From here she is the single owner, as she is for every
+       * other render started on her own screens.
+       *
+       * ONLY ON SUCCESS. A refusal returns below without moving anybody: the
+       * sheet stays open and says why, where it will be read, instead of
+       * sending somebody to a gallery with no new photograph in it and no
+       * explanation of why they were not charged.
+       */
+      navigate(`/my-ai/${companionId}`);
       return { ok: true };
     } catch (err) {
       const needsCredits = err instanceof ApiRequestError && err.code === 'insufficient_credits';

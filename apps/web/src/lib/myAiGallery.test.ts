@@ -819,6 +819,39 @@ describe('the grid starts a render and never announces one', () => {
     expect(page()).not.toContain('stopWatchingRender');
   });
 
+  /**
+   * ACCEPTING MOVES; BEING REFUSED DOES NOT.
+   *
+   * The grid cannot draw a wardrobe photograph being made -- a tile knows
+   * about her portrait, and the companion record carries no status for a
+   * gallery photograph -- so closing the sheet onto it would look exactly
+   * like closing it onto nothing. Her page already draws it developing, so
+   * that is where accepting goes.
+   *
+   * A REFUSAL MUST NOT MOVE ANYBODY. The sheet renders its own failure and
+   * stays open, which is the only place a 402, a 409 or a 503 can be read;
+   * navigating first would unmount it before onPick resolved and carry the
+   * reason away with it. So the navigate sits on the success path only,
+   * after the row is committed.
+   */
+  it('goes to her page once the photograph is commissioned', () => {
+    const file = page();
+    expect(file).toContain('navigate(`/my-ai/${companionId}`);');
+    // After the POST resolved and the watch was set, never before.
+    const commissioned = file.indexOf('watchRender({ companionId');
+    const moved = file.indexOf('navigate(`/my-ai/${companionId}`);');
+    expect(commissioned).toBeGreaterThan(-1);
+    expect(moved).toBeGreaterThan(commissioned);
+  });
+
+  it('leaves a refused tap exactly where it was, with the sheet open', () => {
+    const file = page();
+    // The failure path returns the reason for the sheet to render; it does
+    // not navigate, and it does not steal the notice into the page behind.
+    expect(file).toContain('return { ok: false, message, needsCredits };');
+    expect(file.match(/navigate\(/g) ?? []).toHaveLength(1);
+  });
+
   it('asks the server for one render at a time, before it spends', () => {
     // The account-wide refusal is a 409; the button should know first.
     const file = page();
