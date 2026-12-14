@@ -4,9 +4,9 @@ import {
   MY_AI_BREASTS,
   MY_AI_BUTTS,
   MY_AI_ETHNICITIES,
-  MY_AI_EYE_COLOURS,
   MY_AI_FIGURES,
-  MY_AI_HAIR_COLOURS,
+  hairColoursFor,
+  eyeColoursFor,
   MY_AI_HAIR_STYLES,
   MY_AI_INTERESTS,
   MY_AI_JOBS,
@@ -66,9 +66,9 @@ describe('every option the wizard can produce is mappable', () => {
    */
   const everyOption: [keyof MyAiAttributes, readonly { id: string }[]][] = [
     ['ethnicity', MY_AI_ETHNICITIES],
-    ['hairColour', MY_AI_HAIR_COLOURS],
+    ['hairColour', hairColoursFor('anime')],
     ['hairStyle', MY_AI_HAIR_STYLES],
-    ['eyeColour', MY_AI_EYE_COLOURS],
+    ['eyeColour', eyeColoursFor('anime')],
     ['figure', MY_AI_FIGURES],
     ['breasts', MY_AI_BREASTS],
     ['butt', MY_AI_BUTTS],
@@ -535,5 +535,42 @@ describe('dressing her', () => {
       const prompt = outfitPhotoPrompt({ outfit: id, companionId: 'c1', attributes: attributes() });
       expect(prompt, id).not.toMatch(/\bnude\b|\bnaked\b|topless/i);
     }
+  });
+});
+
+/*
+ * ── THE DRAWN-ONLY COLOURS ──────────────────────────────────────────────────
+ *
+ * Each string was confirmed against the live provider on 2026-12-14: sent,
+ * read back unchanged, and the render looked at. They are pinned verbatim
+ * because the provider's vocabulary is inconsistent in ways no rule predicts
+ * -- `Red Eyes` carries the word "Eyes" while `Yellow` and `Purple` do not,
+ * and `White Hair` carries "Hair" while `Blonde` does not. Anyone tidying
+ * these into a pattern would be sending colours that do not exist.
+ */
+describe('the colours only a drawing can have', () => {
+  const drawn = (overrides: Partial<MyAiAttributes>) =>
+    toOhPayload({
+      name: 'Nova',
+      age: 24,
+      attributes: { ...BASE, artStyle: 'anime', ...overrides },
+      now: new Date(),
+    });
+
+  it('sends the provider its own spelling for each hair colour', () => {
+    expect(drawn({ hairColour: 'white' }).hairColour).toBe('White Hair');
+    expect(drawn({ hairColour: 'green' }).hairColour).toBe('Green Hair');
+    expect(drawn({ hairColour: 'purple' }).hairColour).toBe('Purple Hair');
+  });
+
+  it('sends the provider its own spelling for each eye colour', () => {
+    expect(drawn({ eyeColour: 'red' }).eyeColour).toBe('Red Eyes');
+    expect(drawn({ eyeColour: 'yellow' }).eyeColour).toBe('Yellow');
+    expect(drawn({ eyeColour: 'purple' }).eyeColour).toBe('Purple');
+  });
+
+  it('leaves the photographic colours untouched', () => {
+    expect(drawn({ hairColour: 'blonde' }).hairColour).toBe('Blonde');
+    expect(drawn({ eyeColour: 'brown' }).eyeColour).toBe('Brown');
   });
 });

@@ -139,6 +139,19 @@ const EYE_COLOUR: Record<string, OhFragment> = {
   green: { eyeColour: 'Green' },
   hazel: { eyeColour: 'Hazel' },
   grey: { eyeColour: 'Grey' },
+
+  /*
+   * Drawn companions only -- the wizard does not offer these on a photograph.
+   *
+   * The strings are the provider's own, spelling included: `Red Eyes` carries
+   * the word, `Yellow` and `Purple` do not. Their vocabulary is
+   * user-contributed and inconsistent -- `Blue Eyes` is in it three times, one
+   * with a double space -- so these are copied from the live list rather than
+   * guessed from the pattern of their neighbours.
+   */
+  red: { eyeColour: 'Red Eyes' },
+  yellow: { eyeColour: 'Yellow' },
+  purple: { eyeColour: 'Purple' },
 };
 
 const HAIR_COLOUR: Record<string, OhFragment> = {
@@ -146,6 +159,18 @@ const HAIR_COLOUR: Record<string, OhFragment> = {
   brunette: { hairColour: 'Brunette' },
   black: { hairColour: 'Black Hair' },
   red: { hairColour: 'Red Hair' },
+
+  /*
+   * Drawn companions only. Verified on staging 2026-12-14: sent, read back
+   * unchanged, and the picture checked by eye.
+   *
+   * There is no `Pink Hair` and no `Blue Hair` at this provider. Both colours
+   * exist only inside `Pink And Blue Hair`, a single value meaning both at
+   * once, which is why neither is offered as a card.
+   */
+  white: { hairColour: 'White Hair' },
+  green: { hairColour: 'Green Hair' },
+  purple: { hairColour: 'Purple Hair' },
 };
 
 /**

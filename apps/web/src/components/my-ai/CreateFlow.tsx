@@ -10,9 +10,7 @@ import {
   isMyAiArtStyle,
   MY_AI_DEFAULT_ART_STYLE,
   MY_AI_ETHNICITIES,
-  MY_AI_EYE_COLOURS,
   MY_AI_FIGURES,
-  MY_AI_HAIR_COLOURS,
   MY_AI_HAIR_STYLES,
   MY_AI_INTERESTS,
   MY_AI_JOBS,
@@ -26,6 +24,8 @@ import {
   myAiDraftProblems,
   myAiEthnicityTileUrl,
   myAiTileUrl,
+  hairColoursFor,
+  eyeColoursFor,
   type MyAiDraft,
   type MyAiArtStyle,
   type MyAiEthnicity,
@@ -327,9 +327,9 @@ export default function CreateFlow({ onSubmit }: CreateFlowProps) {
   useEffect(() => {
     if (!ethnicity) return;
     const fields: [MyAiPhotoField, readonly { id: string }[]][] = [
-      ['hairColour', MY_AI_HAIR_COLOURS],
+      ['hairColour', hairColoursFor(artStyle)],
       ['hairStyle', MY_AI_HAIR_STYLES],
-      ['eyeColour', MY_AI_EYE_COLOURS],
+      ['eyeColour', eyeColoursFor(artStyle)],
       ['figure', MY_AI_FIGURES],
       ['breasts', MY_AI_BREASTS],
       ['butt', MY_AI_BUTTS],
@@ -337,10 +337,16 @@ export default function CreateFlow({ onSubmit }: CreateFlowProps) {
     for (const [field, options] of fields) {
       for (const option of options) {
         const img = new Image();
-        img.src = myAiTileUrl(field, option.id, ethnicity);
+        /*
+         * The style belongs here as much as the ethnicity does. Without it
+         * this warmed the photographs for every companion, drawn ones
+         * included -- fetching 31 pictures the flow would never show and
+         * none of the ones it would.
+         */
+        img.src = myAiTileUrl(field, option.id, ethnicity, artStyle);
       }
     }
-  }, [ethnicity]);
+  }, [ethnicity, artStyle]);
 
   /**
    * Every step starts at the top.
@@ -499,9 +505,9 @@ export default function CreateFlow({ onSubmit }: CreateFlowProps) {
        * ---------------------------------------------------------------- */}
       {step === 2 && (
         <div className="flex flex-col gap-6">
-          <TileRow label="Hair colour" name="hairColour" options={MY_AI_HAIR_COLOURS} value={draft.hairColour || null} onChange={(v) => set('hairColour', v)} tileUrl={tile('hairColour')} />
+          <TileRow label="Hair colour" name="hairColour" options={hairColoursFor(artStyle)} value={draft.hairColour || null} onChange={(v) => set('hairColour', v)} tileUrl={tile('hairColour')} />
           <TileRow label="Hair style" name="hairStyle" options={MY_AI_HAIR_STYLES} value={draft.hairStyle || null} onChange={(v) => set('hairStyle', v)} tileUrl={tile('hairStyle')} />
-          <TileRow label="Eyes" name="eyeColour" options={MY_AI_EYE_COLOURS} value={draft.eyeColour || null} onChange={(v) => set('eyeColour', v)} tileUrl={tile('eyeColour')} />
+          <TileRow label="Eyes" name="eyeColour" options={eyeColoursFor(artStyle)} value={draft.eyeColour || null} onChange={(v) => set('eyeColour', v)} tileUrl={tile('eyeColour')} />
         </div>
       )}
 
@@ -684,9 +690,9 @@ export default function CreateFlow({ onSubmit }: CreateFlowProps) {
           </div>
 
           <p className="text-xs leading-relaxed text-zinc-500">
-            {labelOf(MY_AI_ETHNICITIES, draft.ethnicity)} · {labelOf(MY_AI_HAIR_COLOURS, draft.hairColour)}{' '}
+            {labelOf(MY_AI_ETHNICITIES, draft.ethnicity)} · {labelOf(hairColoursFor(artStyle), draft.hairColour)}{' '}
             {labelOf(MY_AI_HAIR_STYLES, draft.hairStyle).toLowerCase()} hair ·{' '}
-            {labelOf(MY_AI_EYE_COLOURS, draft.eyeColour).toLowerCase()} eyes ·{' '}
+            {labelOf(eyeColoursFor(artStyle), draft.eyeColour).toLowerCase()} eyes ·{' '}
             {labelOf(MY_AI_FIGURES, draft.figure).toLowerCase()} ·{' '}
             {labelOf(MY_AI_PERSONALITIES, draft.personality).toLowerCase()} ·{' '}
             your {labelOf(MY_AI_RELATIONSHIPS, draft.relationship).toLowerCase()}

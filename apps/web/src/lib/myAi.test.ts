@@ -2,7 +2,14 @@ import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import {
   MY_AI_ART_STYLES,
-  MY_AI_ART_STYLES,
+  MY_AI_HAIR_COLOURS,
+  MY_AI_EYE_COLOURS,
+  MY_AI_DRAWN_HAIR_COLOURS,
+  MY_AI_DRAWN_EYE_COLOURS,
+  hairColoursFor,
+  eyeColoursFor,
+  tileSetFor,
+  myAiTileUrl,
   MY_AI_CHOICES,
   MY_AI_ETHNICITIES,
   MY_AI_INTERESTS,
@@ -12,7 +19,6 @@ import {
   MY_AI_PHOTO_FIELDS,
   myAiDraftProblems,
   myAiEthnicityTileUrl,
-  myAiTileUrl,
   type MyAiDraft,
   type MyAiEthnicity,
 } from '@over18/shared';
@@ -754,5 +760,87 @@ describe('the relationship status override', () => {
       'utf8',
     );
     expect(flow).toContain("set('relationshipStatus', v === IMPLIED ? '' : v)");
+  });
+});
+
+/*
+ * ── THE DRAWN LIBRARY ───────────────────────────────────────────────────────
+ *
+ * Two things are easy to break here and expensive to notice. A photographic
+ * companion silently gaining a colour she has no tile for, and the drawn
+ * flow asking for tiles down a per-ethnicity path that was never filled.
+ */
+const idsOf = (options: readonly { id: string }[]): string[] => options.map((o) => o.id);
+
+describe('the colours only a drawing can have', () => {
+  it('leaves the photographs exactly as they were', () => {
+    expect(hairColoursFor('realistic')).toEqual(MY_AI_HAIR_COLOURS);
+    expect(eyeColoursFor('realistic')).toEqual(MY_AI_EYE_COLOURS);
+  });
+
+  it('offers the extra colours on every drawn style, not just anime', () => {
+    for (const style of MY_AI_ART_STYLES.filter((s) => s.drawn)) {
+      const hair = idsOf(hairColoursFor(style.id));
+      const eyes = idsOf(eyeColoursFor(style.id));
+      expect(hair).toContain('green');
+      expect(hair).toContain('white');
+      expect(hair).toContain('purple');
+      expect(eyes).toContain('red');
+      expect(eyes).toContain('yellow');
+      expect(eyes).toContain('purple');
+    }
+  });
+
+  it('keeps the base colours first, so the common answers stay where they were', () => {
+    const hair = idsOf(hairColoursFor('anime'));
+    expect(hair.slice(0, MY_AI_HAIR_COLOURS.length)).toEqual(idsOf(MY_AI_HAIR_COLOURS));
+    expect(hair).toHaveLength(MY_AI_HAIR_COLOURS.length + MY_AI_DRAWN_HAIR_COLOURS.length);
+    const eyes = idsOf(eyeColoursFor('anime'));
+    expect(eyes).toHaveLength(MY_AI_EYE_COLOURS.length + MY_AI_DRAWN_EYE_COLOURS.length);
+  });
+
+  it('accepts green hair on a drawing and refuses it on a photograph', () => {
+    expect(myAiDraftProblems({ ...COMPLETE, artStyle: 'anime', hairColour: 'green' })).toEqual([]);
+    expect(myAiDraftProblems({ ...COMPLETE, artStyle: 'realistic', hairColour: 'green' })).toEqual([
+      'hairColour',
+    ]);
+  });
+
+  it('accepts red eyes on a drawing and refuses them on a photograph', () => {
+    expect(myAiDraftProblems({ ...COMPLETE, artStyle: 'webtoon', eyeColour: 'red' })).toEqual([]);
+    expect(myAiDraftProblems({ ...COMPLETE, artStyle: 'realistic', eyeColour: 'red' })).toEqual([
+      'eyeColour',
+    ]);
+  });
+});
+
+describe('where a drawn tile is looked for', () => {
+  it('sends all four drawn styles to the one shared library', () => {
+    expect(tileSetFor('realistic')).toBe('realistic');
+    for (const style of MY_AI_ART_STYLES.filter((s) => s.drawn)) {
+      expect(tileSetFor(style.id)).toBe('anime');
+    }
+  });
+
+  it('drops the ethnicity from a drawn path and keeps it on a photographic one', () => {
+    expect(myAiTileUrl('hairColour', 'green', 'asian', 'anime')).toBe(
+      '/create/anime/hairColour-green.jpg',
+    );
+    expect(myAiTileUrl('hairColour', 'blonde', 'asian', 'realistic')).toBe(
+      '/create/realistic/asian/hairColour-blonde.jpg',
+    );
+  });
+
+  it('gives every ethnicity the same drawn tile, which is the whole saving', () => {
+    const urls = MY_AI_ETHNICITIES.map((e) => myAiTileUrl('breasts', 'large', e.id, 'watercolour'));
+    expect(new Set(urls).size).toBe(1);
+  });
+
+  it('warms the tiles for the style being drawn, not for the photographs', () => {
+    const flow = readFileSync(
+      new URL('../components/my-ai/CreateFlow.tsx', import.meta.url),
+      'utf8',
+    );
+    expect(flow).toContain('myAiTileUrl(field, option.id, ethnicity, artStyle)');
   });
 });

@@ -164,6 +164,55 @@ export const MY_AI_EYE_COLOURS = [
   { id: 'grey', label: 'Grey' },
 ] as const satisfies readonly MyAiOption[];
 
+/**
+ * ── THE COLOURS ONLY A DRAWING CAN HAVE ─────────────────────────────────────
+ *
+ * White, green and purple hair; red, yellow and violet eyes. They are offered
+ * for the four drawn styles and withheld from the photographs, where they
+ * would read as a wig and contact lenses rather than as a person.
+ *
+ * Every id maps to a value the provider stores VERBATIM -- confirmed on
+ * staging on 2026-12-14 by creating a character for each pair, reading it
+ * back, and then looking at the picture. Both halves were necessary. Readback
+ * alone proves only that a string survived the round trip, and this provider
+ * is known to accept a value and quietly render something else: a companion
+ * stored as `Mahogany` once came back medium tan.
+ *
+ * Pink and blue are ABSENT on purpose. The provider has no `Pink Hair` and no
+ * `Blue Hair` -- they exist only inside the single combined value
+ * `Pink And Blue Hair` -- so offering them as separate cards would mean
+ * sending a colour that does not exist. There is no multicolour either.
+ */
+export const MY_AI_DRAWN_HAIR_COLOURS = [
+  { id: 'white', label: 'White' },
+  { id: 'green', label: 'Green' },
+  { id: 'purple', label: 'Purple' },
+] as const satisfies readonly MyAiOption[];
+
+export const MY_AI_DRAWN_EYE_COLOURS = [
+  { id: 'red', label: 'Red' },
+  { id: 'yellow', label: 'Yellow' },
+  { id: 'purple', label: 'Purple' },
+] as const satisfies readonly MyAiOption[];
+
+/**
+ * The colours a style may offer -- the base set, plus the drawn-only ones.
+ *
+ * Realistic gets exactly what it had before this existed. That is the whole
+ * point of routing both flows through one function: the photographs cannot
+ * gain an option by accident, because gaining one would mean changing this
+ * line rather than adding an entry to a list they happen to share.
+ */
+export function hairColoursFor(artStyle: MyAiArtStyle): readonly MyAiOption[] {
+  if (artStyle === 'realistic') return MY_AI_HAIR_COLOURS;
+  return [...MY_AI_HAIR_COLOURS, ...MY_AI_DRAWN_HAIR_COLOURS];
+}
+
+export function eyeColoursFor(artStyle: MyAiArtStyle): readonly MyAiOption[] {
+  if (artStyle === 'realistic') return MY_AI_EYE_COLOURS;
+  return [...MY_AI_EYE_COLOURS, ...MY_AI_DRAWN_EYE_COLOURS];
+}
+
 /* ------------------------------------------------------------------ *
  * Step 4 — her shape
  * ------------------------------------------------------------------ */
@@ -635,9 +684,21 @@ export function myAiDraftProblems(draft: Partial<MyAiDraft>): string[] {
     problems.push('relationshipStatus');
   }
 
+  /*
+   * The two colour fields are judged against THIS draft's style, not against
+   * the shared list. A green-haired drawn companion is valid; the same value
+   * on a photographic one is not, and would have no tile to show for itself.
+   */
+  const style = isMyAiArtStyle(draft.artStyle) ? draft.artStyle : MY_AI_DEFAULT_ART_STYLE;
   for (const [field, options] of Object.entries(MY_AI_CHOICES)) {
+    const allowed =
+      field === 'hairColour'
+        ? hairColoursFor(style)
+        : field === 'eyeColour'
+          ? eyeColoursFor(style)
+          : options;
     const value = draft[field as MyAiChoiceField];
-    if (typeof value !== 'string' || !idsOf(options).includes(value)) problems.push(field);
+    if (typeof value !== 'string' || !idsOf(allowed).includes(value)) problems.push(field);
   }
 
   const name = typeof draft.name === 'string' ? draft.name.trim() : '';
@@ -708,32 +769,44 @@ export function myAiTileUrl(
   ethnicity: MyAiEthnicity,
   artStyle: MyAiArtStyle = MY_AI_DEFAULT_ART_STYLE,
 ): string {
-  return `/create/${tileSetFor(artStyle)}/${ethnicity}/${TILE_STEM[field]}-${optionId}.jpg`;
+  const set = tileSetFor(artStyle);
+  const stem = `${TILE_STEM[field]}-${optionId}.jpg`;
+
+  /*
+   * THE DRAWN LIBRARY HAS NO ETHNICITY SEGMENT, and that is the saving.
+   *
+   * A photograph cannot be shared across ethnicities -- a bob on one woman is
+   * simply not a picture of a bob on another, and reusing it looks like what
+   * it is. An illustration can: the drawn cards show WHICH bob, in a single
+   * consistent hand, and the woman wearing it already appeared on the
+   * ethnicity card two steps earlier.
+   *
+   * 42 pictures instead of about 160, and one library serving anime, webtoon,
+   * watercolour and hyper-real alike.
+   */
+  if (set !== 'realistic') return `/create/${set}/${stem}`;
+  return `/create/${set}/${ethnicity}/${stem}`;
 }
 
 /**
  * WHICH TILE SET A STYLE SHOWS, which is not always its own.
  *
- * A set is 31 tiles per ethnicity, 155 in all, and each one is a render the
- * provider charged for. Only two sets exist: the photographs, and anime.
- * Every other drawn style borrows the photographs.
+ * Two sets exist. The photographs, kept per ethnicity: 31 tiles each, 155 in
+ * all. And the drawn library, kept once: 42 tiles serving anime, webtoon,
+ * watercolour and hyper-real together.
  *
- * That borrowing is a KNOWN MISMATCH, not an oversight: someone choosing
- * watercolour picks her hair from a photograph. It is accepted because the
- * alternative is 465 further renders for the three styles least likely to be
- * chosen, and because the tile's job is to show WHICH hair, not which style --
- * the style was already chosen, with examples, on the screen before.
+ * The four drawn styles sharing one library IS a mismatch -- someone choosing
+ * watercolour picks her hair from an anime drawing -- but it is a far smaller
+ * one than it used to be, when they borrowed PHOTOGRAPHS. A drawing standing
+ * in for a drawing is the same medium; a photograph standing in for a drawing
+ * was not. The tile's job is to show WHICH hair, and the style itself was
+ * already chosen, with examples of all four, on the screen before.
  *
- * To give a style its own set, drop 31 tiles per ethnicity under
- * `/create/<id>/` and add it here. Nothing else changes.
+ * To give a style its own library, drop 42 tiles under `/create/<id>/` and
+ * name it here. Nothing else changes.
  */
-const TILE_SETS: Partial<Record<MyAiArtStyle, string>> = {
-  realistic: 'realistic',
-  anime: 'anime',
-};
-
 export function tileSetFor(artStyle: MyAiArtStyle): string {
-  return TILE_SETS[artStyle] ?? 'realistic';
+  return artStyle === 'realistic' ? 'realistic' : 'anime';
 }
 
 /** The step-2 tile for an ethnicity itself — the only tile not inside a set. */
