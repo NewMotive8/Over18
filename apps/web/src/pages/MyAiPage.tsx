@@ -8,6 +8,7 @@ import {
 } from '@over18/shared';
 import { ApiRequestError, myAiApi } from '../lib/api';
 import { MyAiRequestKeys } from '../lib/myAiRequestKey';
+import { absoluteMediaUrl } from '../lib/media';
 import { MyAiSignInRequired } from '../lib/myAiDraft';
 import { useCustomerEconomy } from '../lib/customerEconomy.adapter';
 import {
@@ -57,6 +58,20 @@ import { MyAiIcon } from '../components/icons';
 /** Poll every 3s for up to 3 minutes — comfortably longer than a good run. */
 const POLL_INTERVAL_MS = 3_000;
 const POLL_MAX_ATTEMPTS = 60;
+
+/**
+ * HOW LONG SHE HAS THE SCREEN TO HERSELF before the invitation opens.
+ *
+ * The invitation says "<name> is ready!" -- which means nothing at all to
+ * somebody who has not yet seen her. It used to open the instant the wait
+ * ended, over the grid, so the first sight of the companion they had just
+ * spent a minute making was a sheet covering her up. On a phone the sheet is
+ * nearly the whole screen, so she was not visible at all.
+ *
+ * So the reveal comes first and the invitation follows it onto the same
+ * screen, with her behind it rather than a grid of everybody else.
+ */
+const REVEAL_MS = 1_600;
 
 /**
  * Is anything about this companion still being made?
@@ -123,6 +138,13 @@ export default function MyAiPage() {
    * Null at every other moment, so an ordinary visit pays nothing for this.
    */
   const [justMade, setJustMade] = useState<string | null>(null);
+  /**
+   * HAS SHE BEEN SEEN LONG ENOUGH TO BE INVITED OVER?
+   *
+   * False for `REVEAL_MS` after she lands, and reset whenever the handover
+   * is not open, so leaving and coming back never finds a sheet already up.
+   */
+  const [invited, setInvited] = useState(false);
   /** A request for her first wardrobe photograph is in flight. */
   const [starting, setStarting] = useState(false);
   /** Checked before anything is sent: `starting` is one render too late. */
@@ -272,6 +294,21 @@ export default function MyAiPage() {
     return () => window.clearTimeout(timer);
   }, [waiting, justMade]);
 
+  /*
+   * Her moment. Keyed on her id as well as the wait, so the beat restarts
+   * for a second companion rather than being skipped because the last one
+   * had already used it up.
+   */
+  const herId = her?.id ?? null;
+  useEffect(() => {
+    if (herId === null || handingOver) {
+      setInvited(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setInvited(true), REVEAL_MS);
+    return () => window.clearTimeout(timer);
+  }, [herId, handingOver]);
+
   const submit = async (draft: MyAiDraft) => {
     /*
      * One key for this attempt at making her, kept across a failure so that
@@ -410,28 +447,87 @@ export default function MyAiPage() {
    * is bounded — it gives up after three minutes. She is already on the
    * list by now, so leaving loses nothing at all.
    * ---------------------------------------------------------------- */
-  if (her !== null && handingOver) {
+  if (her !== null) {
+    const ready = !handingOver;
+    const portrait = absoluteMediaUrl(her.imageUrl);
     return (
       <PageContainer>
         <div className="mx-auto flex w-full max-w-sm flex-col gap-4">
           <PageHeader
             eyebrow="My AI"
-            title={`Making ${her.name}`}
-            subtitle="This takes about a minute. Stay here and we'll show you what's next."
+            title={ready ? `${her.name} is ready` : `Making ${her.name}`}
+            subtitle={
+              ready
+                ? 'Here she is.'
+                : "This takes about a minute. Stay here and we'll show you what's next."
+            }
           />
           <div className="relative aspect-[3/4] overflow-hidden rounded-2xl border border-zinc-800">
-            <CreatingPortrait
-              label={her.status === 'ready' ? 'Her photo is developing' : 'Creating…'}
-            />
+            {!ready ? (
+              <CreatingPortrait
+                label={her.status === 'ready' ? 'Her photo is developing' : 'Creating…'}
+              />
+            ) : portrait !== undefined ? (
+              /*
+               * THE REVEAL, in the very frame that was holding the spinner a
+               * second ago -- so she develops into the place her picture was
+               * always going to be, rather than one screen replacing another.
+               *
+               * The full-size source, not `tileSrc`: this is a hero frame and
+               * the tile copy is a tenth of the pixels.
+               */
+              <img
+                src={portrait}
+                alt={her.name}
+                className="h-full w-full object-cover object-top"
+              />
+            ) : (
+              /* Saved, but her picture never arrived. Say so plainly. */
+              <div className="flex h-full w-full items-center justify-center bg-zinc-900 px-3 text-center text-xs text-zinc-500">
+                No photo yet
+              </div>
+            )}
           </div>
           <button
             type="button"
             onClick={() => setJustMade(null)}
             className="self-center text-xs font-medium text-zinc-500 transition-colors hover:text-zinc-300"
           >
-            Skip to my companions
+            {ready ? 'Go to my companions' : 'Skip to my companions'}
           </button>
         </div>
+
+        {/*
+          THE INVITATION, OVER HER.
+
+          Gated on `invited` as well as `ready`, so she has had the screen to
+          herself for a beat first. A sheet announcing "<name> is ready!"
+          while covering the only picture of her is announcing something
+          nobody has been shown -- which is exactly how this read before the
+          reveal existed, and on a phone the sheet is nearly the whole screen.
+        */}
+        {ready && invited && (
+          <IntroOfferPopup
+            companion={her}
+            /* The sheet runs its own second-by-second clock: see its header. */
+            clock={clock}
+            /* So the sheet can price the button rather than discover it. */
+            balance={balance}
+            /*
+             * Her portrait has settled by the time this opens, so the only
+             * thing left to collide with is a render started elsewhere on
+             * this account — which the server refuses rather than queues.
+             */
+            renderInProgress={renderRunning}
+            busy={starting}
+            onPick={(outfit) => createOfferPhoto(her.id, her.name, outfit)}
+            onDismiss={() => {
+              /* Closing costs nothing: the offer lives on her record. */
+              rememberDressPromptDismissed(her.id);
+              setJustMade(null);
+            }}
+          />
+        )}
       </PageContainer>
     );
   }
@@ -501,37 +597,6 @@ export default function MyAiPage() {
         <p className="rounded-lg border border-zinc-800 bg-zinc-900/60 px-3 py-2 text-xs text-zinc-400">
           {notice}
         </p>
-      )}
-
-      {/*
-        SHE IS READY — the invitation, over the grid she has just joined.
-
-        The last beat of the handover: the wait had a screen to itself, this
-        interrupts, and either way out leaves the customer exactly where they
-        were going anyway. It opens only once her provider save has landed,
-        so the offer it names has been granted and its button works.
-      */}
-      {her !== null && (
-        <IntroOfferPopup
-          companion={her}
-          /* The sheet runs its own second-by-second clock: see its header. */
-          clock={clock}
-          /* So the sheet can price the button rather than discover it. */
-          balance={balance}
-          /*
-           * Her portrait has settled by the time this opens, so the only
-           * thing left to collide with is a render started elsewhere on this
-           * account — which the server refuses rather than queues.
-           */
-          renderInProgress={renderRunning}
-          busy={starting}
-          onPick={(outfit) => createOfferPhoto(her.id, her.name, outfit)}
-          onDismiss={() => {
-            /* Closing costs nothing: the offer lives on her record. */
-            rememberDressPromptDismissed(her.id);
-            setJustMade(null);
-          }}
-        />
       )}
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">

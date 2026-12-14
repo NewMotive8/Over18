@@ -772,11 +772,47 @@ describe('the handover from the wizard', () => {
     expect(file).toContain('}, [waiting, justMade]);');
   });
 
-  it('shows the invitation only after the wait, never during it', () => {
-    // The waiting screen returns, so the grid and its sheet are unreachable
-    // until she has settled. Ordering, pinned: a sheet over a spinner is
-    // both beats at once and neither of them properly.
-    expect(page()).toContain('if (her !== null && handingOver) {');
+  /**
+   * SHE IS SEEN BEFORE SHE IS SOLD TO.
+   *
+   * The invitation opens with "<name> is ready!", which means nothing to
+   * somebody who has not been shown her. It used to open the instant the
+   * wait ended, over the GRID -- so the first sight of the companion they
+   * had just spent a minute making was a sheet covering her up, and on a
+   * phone the sheet is nearly the whole screen. Reported from staging by
+   * the person who built the feature, looking at his own companion.
+   *
+   * Three beats now, on one screen: the wait, the reveal, the invitation
+   * over her.
+   */
+  it('reveals her in the frame the spinner was holding', () => {
+    const file = page();
+    // Same screen, same frame: the spinner is swapped for her picture.
+    expect(file).toContain('const ready = !handingOver;');
+    expect(file).toContain('const portrait = absoluteMediaUrl(her.imageUrl);');
+    expect(file).toContain('title={ready ? `${her.name} is ready` : `Making ${her.name}`}');
+    // The hero frame takes the full picture, not the tile-sized copy.
+    expect(file).not.toContain('src={tileSrc(');
+  });
+
+  it('gives her the screen to herself before the invitation opens', () => {
+    const file = page();
+    expect(file).toContain('{ready && invited && (');
+    expect(file).toContain('setTimeout(() => setInvited(true), REVEAL_MS)');
+    // Reset whenever the handover is not open, so returning never finds a
+    // sheet already up; keyed on her id so a second companion gets the beat.
+    expect(file).toContain('if (herId === null || handingOver) {');
+    expect(file).toContain('}, [herId, handingOver]);');
+  });
+
+  it('never opens the invitation over the grid of everybody else', () => {
+    const file = page();
+    // One sheet, inside the handover's own return, which comes before the
+    // grid's. If a second ever appears under the grid, this fails.
+    expect(file.match(/<IntroOfferPopup/g) ?? []).toHaveLength(1);
+    expect(file.indexOf('<IntroOfferPopup')).toBeLessThan(
+      file.indexOf('<div className="grid grid-cols-2'),
+    );
   });
 
   it('leaves a way off the waiting screen', () => {
