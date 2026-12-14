@@ -18,6 +18,8 @@ import {
   KNOWN_OUTFITS,
   PORTRAIT_OUTFIT,
   PORTRAIT_SCENES,
+  PROPORTION_THRESHOLD,
+  fullnessScore,
   outfitPhotoPrompt,
   dateOfBirthForAge,
   openingPhotoPrompt,
@@ -327,10 +329,91 @@ describe('what she wears, and where she stands', () => {
       const prompt = openingPhotoPrompt({ name, age: 24, attributes: BASE } as never);
       expect(prompt).toContain(PORTRAIT_OUTFIT);
       expect(PORTRAIT_SCENES.some((scene) => prompt.includes(scene))).toBe(true);
-      // The two things worth guaranteeing on a card.
+      // The things worth guaranteeing on a card.
       expect(prompt).toContain('full body');
       expect(prompt).toContain('face clearly visible');
+      expect(prompt).toContain('natural proportions');
     }
+  });
+
+  /*
+   * OhAPI HAS NO FACE, HEAD OR SHOULDER FIELD. All 67 were checked against
+   * their live schema: the only anatomy controls are build, shape, bust,
+   * bottom, pertness and height. So when someone picks the full end of those
+   * the model enlarges the torso and leaves the head alone, and the only
+   * channel left to say otherwise is the image request.
+   *
+   * CONDITIONAL, and that is the point of most of these. The slim end comes
+   * back fine. Arguing proportion at a figure someone deliberately chose as
+   * petite would be read as a pull toward average and take away the thing
+   * they picked.
+   */
+  describe('proportion', () => {
+    const framingOf = (over: Partial<MyAiAttributes>) =>
+      openingPhotoPrompt({ name: 'Maya', attributes: { ...BASE, ...over } });
+
+    it('says it for the full end, where the face comes out small', () => {
+      for (const over of [
+        { figure: 'voluptuous', breasts: 'huge', butt: 'huge' }, // the reported case
+        { figure: 'slim', breasts: 'huge', butt: 'small' }, // one top choice is enough
+        { figure: 'curvy', breasts: 'large', butt: 'large' },
+      ] as Partial<MyAiAttributes>[]) {
+        expect(framingOf(over)).toContain('head and shoulders in scale with her figure');
+      }
+    });
+
+    it('SAYS NOTHING for the slim end, which already comes back right', () => {
+      for (const over of [
+        { figure: 'petite', breasts: 'small', butt: 'small' },
+        { figure: 'slim', breasts: 'medium', butt: 'medium' },
+        { figure: 'athletic', breasts: 'large', butt: 'medium' },
+        { figure: 'voluptuous', breasts: 'medium', butt: 'medium' },
+      ] as Partial<MyAiAttributes>[]) {
+        const prompt = framingOf(over);
+        expect(prompt).not.toContain('proportions');
+        // Still framed, though: only the proportion clause is conditional.
+        expect(prompt).toContain('full body');
+        expect(prompt).toContain('face clearly visible');
+      }
+    });
+
+    it('scores the reported companion above the threshold and a petite one at nothing', () => {
+      const bomba: MyAiAttributes = {
+        ...BASE,
+        figure: 'voluptuous',
+        breasts: 'huge',
+        butt: 'huge',
+      };
+      expect(fullnessScore(bomba)).toBeGreaterThanOrEqual(PROPORTION_THRESHOLD);
+      expect(
+        fullnessScore({ ...BASE, figure: 'petite', breasts: 'small', butt: 'small' }),
+      ).toBe(0);
+    });
+
+    it('says it as a quality she has, never as a fault to avoid', () => {
+      /*
+       * These models answer to what a picture IS. A negation tends to summon
+       * the thing it names, so "not distorted" would be worse than silence.
+       */
+      const prompt = framingOf({ figure: 'voluptuous', breasts: 'huge', butt: 'huge' });
+      for (const negation of ['not distorted', 'no distortion', 'avoid', 'deformed']) {
+        expect(prompt).not.toContain(negation);
+      }
+    });
+
+    it('carries to every outfit after it, not just the opening portrait', () => {
+      const full: MyAiAttributes = {
+        ...BASE,
+        figure: 'voluptuous',
+        breasts: 'huge',
+        butt: 'huge',
+      };
+      for (const outfit of KNOWN_OUTFITS) {
+        expect(
+          outfitPhotoPrompt({ outfit, companionId: 'c-1', attributes: full }),
+        ).toContain('head and shoulders in scale with her figure');
+      }
+    });
   });
 
   it('gives the same companion the same setting every time', () => {

@@ -711,10 +711,75 @@ export function toOhPayload(input: {
  * things most worth guaranteeing on a card are that she is dressed and that
  * you can see who she is.
  */
+/**
+ * HOW EVERY PHOTOGRAPH OF A COMPANION IS FRAMED.
+ *
+ * One place, because both prompts below had the same words copied out and a
+ * framing rule that applies to one photograph and not the next is not a rule.
+ * It is appended to every image request, so it reaches photographs taken long
+ * after she was created -- unlike anything in her character record, which is
+ * fixed at creation.
+ */
+const FRAMING = 'full body, her face clearly visible';
+
+/**
+ * ── WHY PROPORTION IS ASKED FOR, AND ONLY SOMETIMES ─────────────────────────
+ *
+ * OhAPI has no field for a face, a head or shoulders. All 67 were checked
+ * against their live schema: the only anatomy controls are build, shape,
+ * bust, bottom, pertness and height. So when someone picks the full end of
+ * those, the model enlarges the torso and leaves the head at its default
+ * scale -- the reported defect, accurately described: her face came out
+ * skinny and her shoulders out of proportion to her body.
+ *
+ * THE SLIM END COMES BACK FINE, which is why this is conditional. A figure
+ * someone deliberately chose as petite does not want "proportion" argued at
+ * it: the model would read that as a pull toward average and take away the
+ * very thing they picked. Said only where it is the fix, said nowhere else.
+ *
+ * The weights are how far each choice sits from ordinary, and they add up
+ * because the fault is cumulative -- Bomba was the top of all three at once.
+ * A single top choice still earns it: huge breasts on a slim frame is exactly
+ * where a face starts to look small.
+ */
+const WEIGHTS = {
+  figure: { curvy: 1, voluptuous: 2 } as Record<string, number>,
+  breasts: { large: 1, xl: 2, huge: 3 } as Record<string, number>,
+  butt: { large: 1, huge: 2 } as Record<string, number>,
+};
+
+/** At and above this, the head and shoulders need saying out loud. */
+export const PROPORTION_THRESHOLD = 3;
+
+export function fullnessScore(a: MyAiAttributes): number {
+  return (
+    (WEIGHTS.figure[a.figure] ?? 0) +
+    (WEIGHTS.breasts[a.breasts] ?? 0) +
+    (WEIGHTS.butt[a.butt] ?? 0)
+  );
+}
+
+/**
+ * The framing for one companion's photograph.
+ *
+ * Kept short on purpose. A prompt listing ten requirements has the model
+ * weighing ten things, and the two that matter most -- that she is dressed
+ * and that you can see who she is -- were already losing heads before "her
+ * face clearly visible" was added.
+ */
+export function framingFor(attributes: MyAiAttributes): string {
+  if (fullnessScore(attributes) < PROPORTION_THRESHOLD) return FRAMING;
+  /*
+   * Said as a quality she HAS, not as a fault to avoid: these models answer
+   * to what a picture is, and a negation tends to summon the thing it names.
+   */
+  return `${FRAMING}, natural proportions, her head and shoulders in scale with her figure`;
+}
+
 export function openingPhotoPrompt(input: { name: string; attributes: MyAiAttributes }): string {
   const { name, attributes: a } = input;
   const scene = portraitSceneFor(`${name}|${a.figure}|${a.hairColour}|${a.personality}`);
-  return `${PORTRAIT_OUTFIT}, ${scene}, full body, her face clearly visible`;
+  return `${PORTRAIT_OUTFIT}, ${scene}, ${framingFor(a)}`;
 }
 
 /**
@@ -729,10 +794,9 @@ export function openingPhotoPrompt(input: { name: string; attributes: MyAiAttrib
  * asked for two different outfits gets two different places, while asking for
  * the same outfit twice is at least consistent about where she is.
  *
- * "full body, her face clearly visible" is carried over from the opening
- * portrait for the same reason it was there: the two things most worth
- * guaranteeing are that you can see the clothes and that you can see who she
- * is. Heads were being cropped before it.
+ * The framing comes from `framingFor`, shared with the opening portrait, so
+ * a companion who needed her proportions stated when she was created still
+ * gets it said for every outfit she is asked for afterwards.
  */
 export function outfitPhotoPrompt(input: {
   outfit: string;
@@ -743,7 +807,7 @@ export function outfitPhotoPrompt(input: {
   if (!look) throw new Error(`my-ai: no outfit mapping for "${input.outfit}"`);
 
   const scene = pickScene(look.scenes, `${input.companionId}|${input.outfit}`);
-  return `${look.outfit}, ${scene}, full body, her face clearly visible`;
+  return `${look.outfit}, ${scene}, ${framingFor(input.attributes)}`;
 }
 
 /** The label-free summary of an outfit request, for the gallery to show. */
