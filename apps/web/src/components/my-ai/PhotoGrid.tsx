@@ -1,6 +1,6 @@
 import type { MyAiPhoto } from '@over18/shared';
 import { outfitLabel, outfitSetting } from '@over18/shared';
-import { absoluteMediaUrl } from '../../lib/media';
+import { tileSrc } from '../../lib/media';
 
 /**
  * Her gallery, as a grid.
@@ -52,10 +52,10 @@ export default function PhotoGrid({
             >
               {photo.url ? (
                 <img
-                  src={absoluteMediaUrl(photo.url)}
+                  src={tileSrc(photo.url)}
                   alt=""
                   loading="lazy"
-                  decoding="async"
+                  /* See CompanionTile: a blank frame per re-decode, on a phone. */
                   /*
                    * `object-top`, AND IT IS NOT DECORATION.
                    *

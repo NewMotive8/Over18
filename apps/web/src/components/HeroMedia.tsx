@@ -74,6 +74,19 @@ export type HeroMediaFocal = keyof typeof FOCAL_CLASS;
  */
 export type HeroMediaSound = VideoSound;
 
+/**
+ * Identity of the thing being shown, as a string.
+ *
+ * WHAT COUNTS AS "the same picture" is the whole question here: the object
+ * handed in is rebuilt on every render by most callers, so comparing objects
+ * would say "changed" constantly and reset the load state of a picture that
+ * never moved. Comparing the source does the opposite and is correct.
+ */
+export function mediaKeyOf(media: HeroMediaModel): string {
+  return media.kind === 'placeholder' ? `p:${media.initial}` : `${media.kind}:${media.src}`;
+}
+
+
 export default function HeroMedia({
   media,
   alt,
@@ -132,8 +145,32 @@ export default function HeroMedia({
   const shouldLoad = !lazy || near || fetched;
 
   // Reset transient state whenever the underlying media changes (e.g. deck advances).
-  const mediaKey = media.kind === 'placeholder' ? `p:${media.initial}` : `${media.kind}:${media.src}`;
+  const mediaKey = mediaKeyOf(media);
+  /*
+   * ON *CHANGES* ONLY -- NEVER ON MOUNT, AND THAT IS THE WHOLE BUG.
+   *
+   * This effect used to run on mount as well, which is one render too late for
+   * a picture the browser already has. The order was:
+   *
+   *   1. render, and the <img> goes into the document with a cached `src`;
+   *   2. the browser fires `load` almost immediately -- `onLoad` sets ready;
+   *   3. THIS EFFECT runs its mount pass and sets ready back to false.
+   *
+   * Nothing ever set it true again, because the picture had already loaded and
+   * will not load twice. So `ready` stayed false for ever and the shimmer at
+   * the bottom of this file -- `animate-pulse`, which cycles opacity between 1
+   * and .5 -- sat on top of a perfectly good photograph, pulsing. Reported as
+   * her face appearing and disappearing on her own page, for ever.
+   *
+   * It only happened to people who had the picture cached, which is why it
+   * looked like a phone problem and then also a desktop problem, and why it
+   * never once reproduced in a freshly opened browser: there the load lands
+   * long after effects have run, so step 3 happened first and harmlessly.
+   */
+  const settledKey = useRef(mediaKey);
   useEffect(() => {
+    if (settledKey.current === mediaKey) return;
+    settledKey.current = mediaKey;
     setVideoFailed(false);
     setImageFailed(false);
     setReady(false);
@@ -224,6 +261,14 @@ export default function HeroMedia({
       ) : showImage && effectiveImage ? (
         <img
           key={mediaKey}
+          /*
+           * A picture that was ALREADY loaded fires no `load` for us to hear.
+           * `complete` is how the DOM answers "did I miss it?", so this catches
+           * the cached case on the first commit and any other missed event.
+           */
+          ref={(el) => {
+            if (el?.complete) setReady(true);
+          }}
           src={effectiveImage.src}
           alt={alt}
           loading="lazy"

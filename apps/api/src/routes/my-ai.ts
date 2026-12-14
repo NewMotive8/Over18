@@ -1,6 +1,6 @@
 import { createReadStream } from 'node:fs';
 import { existsSync } from 'node:fs';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyBaseLogger, FastifyInstance, FastifyReply } from 'fastify';
 import {
   MY_AI_REFERENCE_PHOTO_ID,
   myAiDraftProblems,
@@ -15,6 +15,8 @@ import type { PhotoCharge, PhotoChargeRefusal } from '../services/my-ai/my-ai-ch
 import type { CommerceEnv, MyAiEnv } from '../env.js';
 import type { ReplyProvider } from '../services/character-reply.js';
 import { isInsideStorageRoot } from '../services/message-media-service.js';
+import { imageContentType } from '../services/image-type.js';
+import { requestedWidth, thumbnailFor } from '../services/image-thumbnail-service.js';
 import {
   listMessages,
   sendMessage,
@@ -80,6 +82,39 @@ export default async function myAiRoutes(
   },
 ) {
   const { db, storageDir } = opts;
+
+  /**
+   * Sends one owner-checked picture: a tile-sized copy if the caller asked for
+   * one, otherwise the original under its REAL content type.
+   *
+   * Both of those were bugs worth naming. The type was hard-coded
+   * `image/jpeg` for files that are actually PNG -- every portrait on staging
+   * begins `89 50 4E 47`. And the grid was handed the full 720x1280 original
+   * for a tile about 180px wide, which Android Chrome could not hold: it
+   * discards decoded bitmaps under memory pressure and re-decodes them, so the
+   * portraits blinked on a phone while sitting perfectly still on a laptop.
+   *
+   * Caller has already checked ownership, the storage root and existence. A
+   * thumbnail that cannot be made falls back to the original rather than
+   * failing: a slower picture beats a broken one.
+   */
+  const sendPicture = async (
+    query: unknown,
+    log: FastifyBaseLogger,
+    reply: FastifyReply,
+    original: string,
+  ) => {
+    const width = requestedWidth((query as { w?: unknown } | null | undefined)?.w);
+    if (width !== null) {
+      const thumb = await thumbnailFor(original, width, storageDir, undefined, log);
+      if (thumb !== null) {
+        reply.type('image/webp');
+        return reply.send(createReadStream(thumb));
+      }
+    }
+    reply.type(await imageContentType(original));
+    return reply.send(createReadStream(original));
+  };
 
   /** Everything this user has made, newest first. */
   app.get('/api/my-ai', { preHandler: app.requireAuth }, async (request) => {
@@ -583,8 +618,7 @@ export default async function myAiRoutes(
       if (!existsSync(photo.imagePath)) return notFound();
 
       reply.header('Cache-Control', 'private, max-age=3600');
-      reply.type('image/jpeg');
-      return reply.send(createReadStream(photo.imagePath));
+      return sendPicture(request.query, request.log, reply, photo.imagePath);
     },
   );
 
@@ -835,8 +869,7 @@ export default async function myAiRoutes(
 
       // Private by definition: never let a shared cache hold one of these.
       reply.header('Cache-Control', 'private, max-age=3600');
-      reply.type('image/jpeg');
-      return reply.send(createReadStream(row.imagePath));
+      return sendPicture(request.query, request.log, reply, row.imagePath);
     },
   );
 }

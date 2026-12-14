@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { offerOpen, type MyAiCompanion, type ServerClock } from '@over18/shared';
-import { absoluteMediaUrl } from '../../lib/media';
+import { tileSrc } from '../../lib/media';
 import CardNameAge, { cardAriaLabel } from '../lobby/CardNameAge';
 import CreatingPortrait from './CreatingPortrait';
 import OfferCountdown from './OfferCountdown';
@@ -67,10 +67,25 @@ export default function CompanionTile({
          * where it wanted a JPEG.
          */
         <img
-          src={absoluteMediaUrl(companion.imageUrl)}
+          src={tileSrc(companion.imageUrl)}
           alt={companion.name}
           loading="lazy"
-          decoding="async"
+          /*
+           * NO `decoding="async"` ON A TILE, and it is not a micro-tweak.
+           *
+           * Async decoding lets the browser paint the element before the
+           * picture is ready -- which means paint NOTHING. Desktop decodes a
+           * portrait so fast that the gap is invisible. Android Chrome throws
+           * decoded bitmaps away when it wants the memory and decodes them
+           * again on demand, and every one of those re-decodes showed as a
+           * blank frame: reported from a real phone as her face appearing and
+           * disappearing, over and over, on a grid that was still on a laptop.
+           *
+           * Synchronous decoding holds the PREVIOUS frame instead of blanking,
+           * so a re-decode is invisible. `tileSrc` is the other half: a tenth
+           * of the pixels, so there is far less to re-decode in the first
+           * place and far less pressure to evict anything.
+           */
           className="h-full w-full object-cover object-top transition-transform group-hover:scale-[1.03]"
         />
       ) : companion.status === 'failed' ? (

@@ -147,6 +147,21 @@ export default function MyAiCompanionPage() {
    * screen depends on it, and a render per keystroke would be waste.
    */
   const requestKeys = useRef(new MyAiRequestKeys());
+  /**
+   * How many times this page has polled for THIS companion.
+   *
+   * A ref, and that is the whole point. It used to be a plain `let` inside the
+   * effect, and the effect depends on `photos` -- which every poll replaces
+   * with a fresh array. So each reload re-ran the effect, the counter went
+   * back to nought, and `POLL_MAX_ATTEMPTS` could never be reached: the
+   * five-minute bound documented below did not exist. A companion whose
+   * provider save had failed polled every three seconds for as long as her
+   * page stayed open.
+   */
+  const polls = useRef(0);
+  useEffect(() => {
+    polls.current = 0;
+  }, [id]);
   useEffect(() => {
     live.current = true;
     return () => {
@@ -258,11 +273,10 @@ export default function MyAiCompanionPage() {
     });
     if (!stillGoing) return;
 
-    let attempts = 0;
     let timer = 0;
     const tick = async () => {
       if (!live.current) return;
-      attempts += 1;
+      polls.current += 1;
       try {
         // `load` refreshes her and her photographs together; reloading only
         // the gallery would leave her portrait stuck on screen for ever.
@@ -270,10 +284,11 @@ export default function MyAiCompanionPage() {
       } catch {
         // A blip between polls is not a failure; the attempt cap ends it.
       }
-      if (attempts < POLL_MAX_ATTEMPTS && live.current) {
+      if (polls.current < POLL_MAX_ATTEMPTS && live.current) {
         timer = window.setTimeout(tick, POLL_INTERVAL_MS);
       }
     };
+    if (polls.current >= POLL_MAX_ATTEMPTS) return;
     timer = window.setTimeout(tick, POLL_INTERVAL_MS);
     return () => window.clearTimeout(timer);
   }, [load, companion?.portraitStatus, companion?.canAddPhotos, photos]);

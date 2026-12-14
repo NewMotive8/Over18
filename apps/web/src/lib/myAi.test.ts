@@ -167,8 +167,18 @@ describe('her portrait is fetched from the API, not the web host', () => {
       new URL('../components/my-ai/CompanionTile.tsx', import.meta.url),
       'utf8',
     );
-    expect(tile).toContain("import { absoluteMediaUrl } from '../../lib/media'");
-    expect(tile).toContain('src={absoluteMediaUrl(companion.imageUrl)}');
+    /*
+     * The tile asks via `tileSrc` now, for a tile-sized copy rather than the
+     * 720x1280 original -- which is what stopped her portrait blinking on
+     * Android Chrome. That is still `absoluteMediaUrl` underneath, and the
+     * assertion below pins it, so this indirection cannot quietly become a
+     * second way of addressing an image that forgets the API host again.
+     */
+    expect(tile).toContain("import { tileSrc } from '../../lib/media'");
+    expect(tile).toContain('src={tileSrc(companion.imageUrl)}');
+
+    const media = readFileSync(new URL('./media.ts', import.meta.url), 'utf8');
+    expect(media).toMatch(/export function tileSrc[\s\S]*?absoluteMediaUrl\(raw\)/);
 
     const her = readFileSync(new URL('../pages/MyAiCompanionPage.tsx', import.meta.url), 'utf8');
     expect(her).toContain('absoluteMediaUrl(companion.imageUrl)');

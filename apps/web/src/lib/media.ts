@@ -105,6 +105,40 @@ export function absoluteMediaUrl(raw: string | null | undefined): string | undef
   return url.startsWith('/api/') ? `${API_URL}${url}` : url;
 }
 
+/** The width the API will render a tile at. Must be in its own allowlist. */
+export const TILE_WIDTH = 360;
+
+/**
+ * A picture at TILE size, for a grid -- not the full-resolution original.
+ *
+ * ── WHY A GRID MUST NOT ASK FOR THE ORIGINAL ────────────────────────────────
+ *
+ * A companion's portrait is 720x1280. A tile is about 180px wide. The browser
+ * decodes the whole thing regardless of the box it is drawn in, and
+ * 720 x 1280 x 4 bytes is 3.5 MB of bitmap per tile, held while it is on
+ * screen. A laptop absorbs that; a phone does not. Android Chrome discards
+ * decoded bitmaps when it needs the memory and decodes them again on demand,
+ * and that cycle is what was reported from a real phone: her face appearing
+ * and disappearing on the My AI grid, indefinitely, while the same grid sat
+ * perfectly still on a desktop.
+ *
+ * At 360px wide it is a tenth of the pixels and a small fraction of the bytes,
+ * which is below the pressure that starts the cycle.
+ *
+ * ── ONLY FOR OWNER-SCOPED MY AI PICTURES ────────────────────────────────────
+ *
+ * `?w=` is understood by the two `/api/my-ai/.../image` routes and nowhere
+ * else, so anything that is already a full URL, a data URI, or any other path
+ * is handed back untouched rather than given a parameter that would be
+ * ignored at best and cache-split at worst.
+ */
+export function tileSrc(raw: string | null | undefined): string | undefined {
+  const url = absoluteMediaUrl(raw);
+  if (!url) return undefined;
+  if (!/\/api\/my-ai\/[^/]+\/(image|photos\/[^/]+\/image)$/.test(url)) return url;
+  return `${url}?w=${TILE_WIDTH}`;
+}
+
 /**
  * The round avatar beside a character's name on her profile.
  *
