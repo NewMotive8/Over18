@@ -15,6 +15,9 @@ import {
   type TranscriptSpeaker,
 } from '../services/call-session-service.js';
 import type { CommerceEnv } from '../env.js';
+import { sendCallFollowUp } from '../services/call-followup-service.js';
+import type { ReplyProvider } from '../services/character-reply.js';
+import type { CallFollowUpReason } from '../services/prompt-builder.js';
 import {
   CALL_MINUTE_SECONDS,
   CallCreditError,
@@ -96,6 +99,15 @@ export default async function callSocketRoutes(
     memoryExtractor?: MemoryExtractor;
     /** Per-(user, character) memory cap, as the message path configures it. */
     memoryMaxStored?: number;
+    /**
+     * Builds the provider for her message after a call that did not happen.
+     *
+     * Injected rather than read from `env`, like `memoryExtractor` beside it,
+     * so this route keeps no opinion about which model answers. Absent means
+     * she says nothing -- a caller that wires no provider gets no follow-up,
+     * which is the right default for a route that is also mounted in tests.
+     */
+    callFollowUpProvider?: (reason: CallFollowUpReason) => ReplyProvider;
     /**
      * Whether a call costs Credits. While the economy is off a call is not a
      * paid action; while it is on, a call that cannot be priced never starts.
@@ -362,6 +374,32 @@ export default async function callSocketRoutes(
             ).catch(() => {
               /* already logged inside; nothing is owed to this socket */
             });
+
+            /**
+             * AND SHE NOTICES THAT IT WENT WRONG.
+             *
+             * Same place, same conditions and the same fire-and-forget as the
+             * memories above, for the same three reasons: the transcript is
+             * complete by here, settlement has produced a row, and teardown is
+             * single-entry so this cannot fire twice for one call.
+             *
+             * It decides for itself whether the ending was one worth asking
+             * about -- most are not -- and it never throws. Deliberately NOT
+             * chained onto the extraction promise: the two are independent, and
+             * a failure to remember the call should not also cost him the
+             * message.
+             */
+            const followUpProvider = opts.callFollowUpProvider;
+            if (followUpProvider) {
+              void sendCallFollowUp(
+                opts.db,
+                callSessionId,
+                { providerFor: followUpProvider },
+                request.log,
+              ).catch(() => {
+                /* never throws by contract; this is the belt to that braces */
+              });
+            }
           }
         }
       };

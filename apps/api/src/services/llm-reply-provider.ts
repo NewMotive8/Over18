@@ -3,9 +3,11 @@ import type { Env } from '../env.js';
 import { createOpenAiCompatibleClient } from '../llm/openai-compatible.js';
 import { deterministicReplyProvider, type ReplyContext, type ReplyProvider } from './character-reply.js';
 import {
+  buildCallFollowUpMessages,
   buildLlmMessages,
   buildOpeningMessages,
   createPromptBuilder,
+  type CallFollowUpReason,
   type PromptBuilder,
 } from './prompt-builder.js';
 
@@ -116,6 +118,31 @@ export function selectReplyProvider(env: Env): ReplyProvider {
  *   quiet "no greeting". Never a fake one: the rule that the fallback must not
  *   impersonate AI applies to her first words most of all.
  */
+/**
+ * The provider for her message after a call that did not happen.
+ *
+ * Same client, same model, same limits as an ordinary reply -- only the prompt
+ * builder differs, which is the whole reason `createLlmReplyProvider` takes one.
+ *
+ * UNCONFIGURED IS SILENCE, never a canned line. The rule the opening states --
+ * the fallback must not impersonate her -- applies at least as hard here: this
+ * message arrives unprompted, and a deterministic stand-in would be a stranger
+ * messaging him out of nowhere. `deterministicReplyProvider` is kept outside
+ * production for the same reason the opening keeps it: tests and local work
+ * need a provider that answers.
+ */
+export function selectCallFollowUpProvider(env: Env, reason: CallFollowUpReason): ReplyProvider {
+  const chat = chatInferenceConfig(env);
+  if (chat) {
+    return createLlmReplyProvider(
+      createOpenAiCompatibleClient(chat),
+      { maxTokens: chat.maxTokens, temperature: chat.temperature },
+      buildCallFollowUpMessages(reason),
+    );
+  }
+  return env.isProduction ? unconfiguredReplyProvider : deterministicReplyProvider;
+}
+
 export function selectOpeningProvider(env: Env): ReplyProvider {
   const chat = chatInferenceConfig(env);
   if (chat) {

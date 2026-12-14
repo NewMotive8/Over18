@@ -21,6 +21,12 @@ import CreditsPill from '../components/CreditsPill';
 import { getAction, useCustomerEconomy } from '../lib/customerEconomy';
 import { lastCharacter } from '../lib/creditsStore';
 import CallOverlay, { CallButton } from '../components/CallOverlay';
+import {
+  FOLLOW_UP_POLL_ATTEMPTS,
+  FOLLOW_UP_POLL_MS,
+  callJustFinished,
+  mergeFetchedMessages,
+} from '../lib/chatFollowUp';
 import { useVoiceCall } from '../hooks/useVoiceCall';
 import CharacterAvatar from '../components/CharacterAvatar';
 
@@ -53,6 +59,54 @@ export default function ChatPage() {
    */
   const callCharacterId = state.status === 'ready' ? state.conversation.character.id : null;
   const onCall = call.state.phase !== 'idle';
+
+  /**
+   * SHE MAY HAVE SAID SOMETHING WHILE THE CALL WAS CLOSING.
+   *
+   * After a call that nobody spoke in, or one that fell over, the server
+   * writes her a message -- but it does that after the socket has gone, on a
+   * model round trip nobody is waiting for. This screen fetched its history
+   * once on mount, so without this it would sit there one message short and
+   * never ask again.
+   *
+   * Bounded, and only on the edge into a finished call: eighteen seconds of
+   * looking, then it stops whether or not anything arrived. Most calls end
+   * normally and produce nothing, and a chat that polls for ever to catch the
+   * few that do is a cost every customer pays.
+   */
+  const lastCallPhase = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const previous = lastCallPhase.current;
+    const phase = call.state.phase;
+    lastCallPhase.current = phase;
+    if (!conversationId || !callJustFinished(previous, phase)) return;
+
+    let cancelled = false;
+    let attempts = 0;
+    let timer = 0;
+    const look = async () => {
+      if (cancelled) return;
+      attempts += 1;
+      try {
+        const history = await messagesApi.list(conversationId);
+        if (cancelled) return;
+        // Nothing to show is the ordinary answer; `mergeFetchedMessages`
+        // returns the same array, so this does not re-render for it.
+        setMessages((prev) => mergeFetchedMessages(prev, history));
+      } catch {
+        // A blip between looks is not a failure anybody needs to hear about:
+        // nothing of his was lost, and the attempt cap ends this either way.
+      }
+      if (attempts < FOLLOW_UP_POLL_ATTEMPTS && !cancelled) {
+        timer = window.setTimeout(look, FOLLOW_UP_POLL_MS);
+      }
+    };
+    timer = window.setTimeout(look, FOLLOW_UP_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [call.state.phase, conversationId]);
   const [callClips, setCallClips] = useState<{ characterId: string; clips: PublicClip[] } | null>(null);
   useEffect(() => {
     if (!onCall || !callCharacterId || callClips?.characterId === callCharacterId) return;

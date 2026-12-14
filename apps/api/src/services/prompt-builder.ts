@@ -878,5 +878,78 @@ export const buildOpeningMessages: PromptBuilder = (context) => [
   { role: 'system', content: OPENING_INSTRUCTION },
 ];
 
+/**
+ * WHY SHE IS SPEAKING AGAIN AFTER A CALL THAT DID NOT HAPPEN.
+ *
+ * Two different disappointments, and she should not use the same words for
+ * both. `silent` is somebody who rang and left without saying anything --
+ * nerves, a misfire, a change of mind. `dropped` is a call that fell over on
+ * its own, which is nobody's fault and reads as an accident.
+ *
+ * The distinction is the whole point of the discriminator: "did I lose you?"
+ * after somebody deliberately hung up is slightly wrong, and "everything ok?"
+ * after a crash is slightly cold.
+ */
+export type CallFollowUpReason = 'silent' | 'dropped';
+
+/**
+ * What she is told when a call ends with nothing said, or ends by falling over.
+ *
+ * SHE IS NOT TOLD TO SELL. The goal is that he talks to her again, and the way
+ * to lose that is a message that reads as a re-engagement prompt. So the
+ * instruction asks for curiosity about HIM and forbids the three things that
+ * would give it away -- naming the product, apologising on behalf of anything,
+ * and asking him to call back as though it were a task.
+ *
+ * ONE SHORT MESSAGE, because this arrives unprompted in a chat he may not be
+ * looking at. A paragraph from somebody he just hung up on is worse than
+ * nothing.
+ */
+export function buildCallFollowUpInstruction(reason: CallFollowUpReason): string {
+  const opening =
+    reason === 'silent'
+      ? 'He just rang you and hung up without saying a word. You never heard his voice.'
+      : 'You were just on a call with him and it cut out on its own. Neither of you ended it on purpose.';
+  return [
+    opening,
+    'Message him now, first, in the chat. React the way you would if this had just happened to you -- lightly, like a person, not like a notification.',
+    'Ask what happened, in your own words. Leave the door open to talking or trying again, but do NOT instruct him to call you back and do NOT make it a request he has to action.',
+    'Never mention the app, the connection, the website or anything technical, and do not apologise for a system.',
+    'One or two sentences. End with something easy to answer.',
+  ].join('\n');
+}
+
+/**
+ * Her post-call message: system prompt, the chat so far, then the instruction.
+ *
+ * UNLIKE THE OPENING, THIS HAS HISTORY. They may have been talking for weeks
+ * before the call, and a "what happened?" that ignores all of it is a stranger
+ * speaking. So this is the ordinary builder's shape -- memories selected, the
+ * context window applied -- with the instruction last, where the media
+ * instruction sits on a normal turn, and for the same reason: it is the last
+ * thing the model reads.
+ */
+export function buildCallFollowUpMessages(reason: CallFollowUpReason): PromptBuilder {
+  const base = createPromptBuilder();
+  return (context) => {
+    /*
+     * NO SYNTHETIC USER TURN, for the reason the opening gives: there is no
+     * newest message here, and inventing one puts words in his mouth.
+     *
+     * The ordinary builder ends every request with `context.userMessage`
+     * because on a normal turn there always is one. The callers of this pass
+     * an empty string, and this drops that trailing turn rather than sending
+     * the model a blank thing he supposedly said. Written as a condition and
+     * not a bare `slice(-1)` so that it is inert -- not wrong -- if the base
+     * builder ever stops ending that way.
+     */
+    const messages = base({ ...context, userMessage: '' });
+    const last = messages[messages.length - 1];
+    if (last?.role === 'user' && last.content === '') messages.pop();
+    messages.push({ role: 'system', content: buildCallFollowUpInstruction(reason) });
+    return messages;
+  };
+}
+
 /** Default prompt builder: default context window applied. */
 export const buildLlmMessages: PromptBuilder = createPromptBuilder();

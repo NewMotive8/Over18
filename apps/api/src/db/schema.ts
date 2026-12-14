@@ -3463,6 +3463,22 @@ export const callSessions = pgTable(
      */
     memoriesExtractedAt: timestamp('memories_extracted_at', { withTimezone: true }),
     /**
+     * When she messaged him about a call that did not happen, and what she sent.
+     *
+     * THE CLAIM, like `memories_extracted_at`: set once, conditionally, so two
+     * teardowns of one call cannot both send. Set even when nothing is written,
+     * because a qualifying call whose generation failed is finished with -- a
+     * retry would message him about a call he has long forgotten.
+     *
+     * The message id is held so the suppression rule can ask whether he has
+     * said anything SINCE she asked, which is a question about `seq` order.
+     * Nullable on its own account: deleting a message must not delete the call.
+     */
+    followupSentAt: timestamp('followup_sent_at', { withTimezone: true }),
+    followupMessageId: uuid('followup_message_id').references(() => messages.id, {
+      onDelete: 'set null',
+    }),
+    /**
      * When somebody started extracting this call's memories.
      *
      * A LEASE, NOT A RESULT, and separate from `memories_extracted_at` on

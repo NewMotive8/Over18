@@ -62,6 +62,7 @@ import { createGrokVoiceProvider, isKnownGrokVoice } from './voice/grok.js';
 import { createSpicyApiProvider } from './voice/spicyapi.js';
 import { MAX_CLIENT_FRAME_BYTES } from './voice/relay-protocol.js';
 import { unconfiguredVoiceProvider, type VoiceSessionProvider } from './voice/types.js';
+import type { CallFollowUpReason } from './services/prompt-builder.js';
 
 export interface BuildAppOptions {
   /** Reply provider for chat messages. Defaults to the deterministic fallback. */
@@ -72,6 +73,12 @@ export interface BuildAppOptions {
    * reads as a greeting. server.ts injects the env-selected one.
    */
   openingProvider?: ReplyProvider;
+  /**
+   * Builds her message after a call that did not happen, per reason. Selected
+   * from the env in server.ts, exactly as `openingProvider` is. Absent means
+   * no follow-up at all, which is what every existing test gets.
+   */
+  callFollowUpProvider?: (reason: CallFollowUpReason) => ReplyProvider;
   /**
    * US-12 memory extractor. Defaults to noop so existing tests/behavior are
    * unchanged unless one is injected (server.ts selects from the env).
@@ -399,6 +406,12 @@ export async function buildApp(env: Env, db: Db, options: BuildAppOptions = {}) 
       // filled from both channels.
       memoryExtractor: options.memoryExtractor ?? noopMemoryExtractor,
       memoryMaxStored: env.memory.maxStored,
+      /**
+       * Her message after a call that did not happen. Selected in server.ts
+       * from the same chat model the rest of the conversation uses, and absent
+       * in tests that do not ask for it -- in which case she stays silent.
+       */
+      callFollowUpProvider: options.callFollowUpProvider,
       commerce: env.commerce,
     });
   });
