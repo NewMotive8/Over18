@@ -717,3 +717,112 @@ describe('stillSettling', () => {
     expect(stillSettling({})).toBe(false);
   });
 });
+/**
+ * THE HANDOVER, AND WHY IT IS THREE BEATS AND NOT ONE.
+ *
+ * Creating a companion used to drop straight onto the grid, so her first
+ * minute was a shimmering placeholder among finished companions and the
+ * invitation that tells somebody a gallery exists was reachable only by
+ * finding her profile and landing on the right tab. The order a customer was
+ * promised is: the wait, then the invitation, then the grid.
+ *
+ * These are source assertions because the sequencing IS the behaviour, and
+ * this suite runs in node with no DOM to render it in.
+ */
+describe('the handover from the wizard', () => {
+  const page = () => read('../pages/MyAiPage.tsx');
+
+  it('keeps the screen with her instead of falling through to the grid', () => {
+    const file = page();
+    expect(file).toContain('setJustMade(companion.id);');
+    // The comment that described the removed handover is gone with it.
+    expect(file).not.toContain('No handover');
+  });
+
+  it('waits for the provider SAVE, not merely for her photograph', () => {
+    /*
+     * She can be photographed only once the save has minted her numeric id,
+     * and the welcome offer is granted by that same save. Ending the wait at
+     * the portrait opens the invitation on an offer that does not exist yet,
+     * behind a button certain to fail -- the window `stillSettling` covers.
+     */
+    const file = page();
+    expect(file).toContain(
+      'stillSettling({ portraitStatus: her.portraitStatus, canAddPhotos: her.canAddPhotos })',
+    );
+    expect(file).toContain('const waiting = (companions?.some(outstanding) ?? false) || handingOver;');
+  });
+
+  it('shows the invitation only after the wait, never during it', () => {
+    // The waiting screen returns, so the grid and its sheet are unreachable
+    // until she has settled. Ordering, pinned: a sheet over a spinner is
+    // both beats at once and neither of them properly.
+    expect(page()).toContain('if (her !== null && handingOver) {');
+  });
+
+  it('leaves a way off the waiting screen', () => {
+    // The poll behind it is bounded, so a stalled provider job must not
+    // leave somebody on a screen with no exit. She is already on the list.
+    expect(page()).toContain('Skip to my companions');
+  });
+
+  it('gives the sheet the server clock, not a number that freezes', () => {
+    // Same rule the sheet's own header sets out: a precomputed msLeft is
+    // only as live as its parent's last render.
+    const file = page();
+    expect(file).toContain('<IntroOfferPopup');
+    expect(file).toContain('clock={clock}');
+    expect(file).not.toContain('msLeft=');
+  });
+
+  it('stops inviting on both ways out, so her own page does not ask again', () => {
+    // Taken or declined, the invitation has been seen. Her page reads the
+    // same record, and being asked twice is how an invitation becomes a nag.
+    const file = page();
+    expect(file.match(/rememberDressPromptDismissed\(/g) ?? []).toHaveLength(2);
+  });
+});
+
+/**
+ * THE FOURTH POLLER THAT MUST NOT APPEAR.
+ *
+ * The grid can now START a render -- the invitation opens there. It must not
+ * also WATCH one. `RenderWatcher` stands down only on routes about her
+ * (`/my-ai/<id>`), and the grid is not one, so the watcher is armed on this
+ * very screen: a second announcement here would put two notices for one
+ * photograph at the same fixed position, which is the bug that watcher was
+ * built to end.
+ */
+describe('the grid starts a render and never announces one', () => {
+  const page = () => read('../pages/MyAiPage.tsx');
+
+  it('hands the render to the shell watcher', () => {
+    expect(page()).toContain('watchRender({ companionId, name, photoId: photo.id });');
+  });
+
+  it('does not poll her gallery', () => {
+    // Its own poll asks for the companion LIST. Asking for photographs here
+    // would make it the fourth gallery poller and break the route-exclusion.
+    const file = page();
+    expect(file).toContain('myAiApi.list()');
+    expect(file).not.toContain('myAiApi.photos(');
+  });
+
+  it('does not announce a landed photograph', () => {
+    const file = page();
+    expect(file).not.toContain('landedPhoto');
+    expect(file).not.toContain('PhotoReadyToast');
+  });
+
+  it('does not release the slot it just filled', () => {
+    // Releasing here would silence the watcher that is about to announce it.
+    expect(page()).not.toContain('stopWatchingRender');
+  });
+
+  it('asks the server for one render at a time, before it spends', () => {
+    // The account-wide refusal is a 409; the button should know first.
+    const file = page();
+    expect(file).toContain('renderInProgress={renderRunning}');
+    expect(file).toContain('if (creating.current) return PHOTO_ALREADY_IN_FLIGHT;');
+  });
+});

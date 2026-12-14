@@ -541,21 +541,32 @@ describe('nothing crops her face', () => {
   });
 });
 
-describe('nobody waits on a blank screen while she is made', () => {
+describe('nobody loses her while she is made', () => {
   /*
    * Creating a companion is two provider jobs — she is drawn, then she is
    * photographed — and they cannot be collapsed: the photograph is generated
-   * FROM her, so she has to exist first. What CAN go is the waiting. She
-   * joins the list the moment the request is accepted, counting on her own
-   * card, and the user is free to scroll, open her, or leave.
+   * FROM her, so she has to exist first.
+   *
+   * THE WAIT USED TO BE HIDDEN, and that was the wrong trade. Dropping onto
+   * the grid meant her first minute was a shimmering placeholder among
+   * finished companions, which reads as a broken tile rather than as hers
+   * being made. The wait has a screen of its own again — see the handover
+   * tests in myAiGallery.test.ts for the sequencing.
+   *
+   * What has NOT changed, and is what this block defends, is that she is on
+   * the list from the moment the request is accepted. The handover is a view
+   * of her, never the only place she exists: skip it, reload, or tap another
+   * tab and she is still there.
    */
   const page = () => readFileSync(new URL('../pages/MyAiPage.tsx', import.meta.url), 'utf8');
 
-  it('puts her on the list immediately, with no screen to dismiss', () => {
+  it('puts her on the list before showing anybody anything', () => {
     const source = page();
     expect(source).toContain('setCompanions((prev) => [companion, ...(prev ?? [])]);');
-    expect(source).not.toContain('setPending');
-    expect(source).not.toContain('Back to My AI');
+    // The handover holds an id and reads her back out of the polled list; it
+    // never holds the only copy of her.
+    expect(source).toContain('setJustMade(companion.id);');
+    expect(source).toContain("companions?.find((c) => c.id === justMade)");
   });
 
   /*
@@ -570,7 +581,9 @@ describe('nobody waits on a blank screen while she is made', () => {
   it('keeps the list fresh until her picture has settled, not just until she exists', () => {
     const source = page();
     expect(source).toContain("c.status === 'generating' || c.portraitStatus === 'pending'");
-    expect(source).toContain('const waiting = companions?.some(outstanding) ?? false;');
+    expect(source).toContain(
+      'const waiting = (companions?.some(outstanding) ?? false) || handingOver;',
+    );
     expect(source).toContain('if (!waiting) return;');
     expect(source).toContain('if (!next.some(outstanding)) return;');
     // And it is bounded: an unbounded poll is a tab that heats a phone.

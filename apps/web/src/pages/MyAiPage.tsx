@@ -9,9 +9,21 @@ import {
 import { ApiRequestError, myAiApi } from '../lib/api';
 import { MyAiRequestKeys } from '../lib/myAiRequestKey';
 import { MyAiSignInRequired } from '../lib/myAiDraft';
+import { useCustomerEconomy } from '../lib/customerEconomy.adapter';
+import {
+  PHOTO_ALREADY_IN_FLIGHT,
+  stillSettling,
+  subscribeRenderWatch,
+  watchRender,
+  watchedRender,
+  type MyAiPhotoAttempt,
+} from '../lib/myAiRender';
 import { useAuth } from '../auth/AuthContext';
 import CreateFlow from '../components/my-ai/CreateFlow';
 import CompanionTile from '../components/my-ai/CompanionTile';
+import CreatingPortrait from '../components/my-ai/CreatingPortrait';
+import IntroOfferPopup from '../components/my-ai/IntroOfferPopup';
+import { rememberDressPromptDismissed } from '../components/my-ai/DressHerPrompt';
 import PageContainer from '../components/PageContainer';
 import PageHeader from '../components/PageHeader';
 import { MyAiIcon } from '../components/icons';
@@ -72,6 +84,37 @@ export default function MyAiPage() {
    * this device" — the behaviour before any of this existed.
    */
   const [clock, setClock] = useState<ServerClock>({ skewMs: 0 });
+  /**
+   * THE COMPANION THIS VISIT JUST MADE, until her arrival has been marked.
+   *
+   * Her id, not the record the create call answered with. That record is
+   * already a second old and the two things this screen waits for are both
+   * minted after it -- her photograph, and the welcome offer, which is
+   * granted on the provider SAVE rather than at row insert. Reading her out
+   * of the polled list keeps the handover looking at the live version of her.
+   *
+   * Null at every other moment, so an ordinary visit pays nothing for this.
+   */
+  const [justMade, setJustMade] = useState<string | null>(null);
+  /** A request for her first wardrobe photograph is in flight. */
+  const [starting, setStarting] = useState(false);
+  /** Checked before anything is sent: `starting` is one render too late. */
+  const creating = useRef(false);
+  /**
+   * A PROVIDER RENDER IS ALREADY RUNNING FOR THIS ACCOUNT.
+   *
+   * The server refuses a second one across the whole account, so the offer's
+   * button has to know before it spends rather than discover it in a 409.
+   * Subscribed rather than read once: the slot can be taken or released by
+   * another screen while this one is open.
+   */
+  const [renderRunning, setRenderRunning] = useState(() => watchedRender() !== null);
+  useEffect(() => subscribeRenderWatch(() => setRenderRunning(watchedRender() !== null)), []);
+  const [economy] = useCustomerEconomy();
+  const balance =
+    economy.status === 'ready' && economy.overview.commercial.wallet.available
+      ? economy.overview.commercial.wallet.value.spendable
+      : null;
 
   /** Set on unmount so a poll in flight cannot update a dead component. */
   const live = useRef(true);
@@ -151,7 +194,25 @@ export default function MyAiPage() {
    * number of attempts. An unbounded poll against a stuck job is a tab that
    * heats a phone until it is closed.
    */
-  const waiting = companions?.some(outstanding) ?? false;
+  const her = justMade === null ? null : (companions?.find((c) => c.id === justMade) ?? null);
+
+  /**
+   * IS THE HANDOVER STILL WAITING ON SOMETHING?
+   *
+   * Not `outstanding`, which stops at her photograph. She can be PHOTOGRAPHED
+   * only once the provider has saved her -- a dozen-odd seconds after her
+   * picture is downloaded -- and the welcome offer is granted by that same
+   * save. Ending the wait at the picture would open the invitation on an
+   * offer that had not been granted yet, behind a button certain to fail.
+   * That window is exactly what `stillSettling` exists to cover, and it is
+   * shared with her own page so the two cannot disagree about when she is
+   * ready to be dressed.
+   */
+  const handingOver =
+    her !== null &&
+    stillSettling({ portraitStatus: her.portraitStatus, canAddPhotos: her.canAddPhotos });
+
+  const waiting = (companions?.some(outstanding) ?? false) || handingOver;
 
   useEffect(() => {
     if (!waiting) return;
@@ -188,15 +249,89 @@ export default function MyAiPage() {
     try {
       const { companion } = await myAiApi.create(draft, requestKey);
       requestKeys.current.retire('create');
-      // Straight onto the list, at the top, already counting. No handover
-      // screen and nothing to dismiss.
+      /*
+       * SHE JOINS THE LIST, AND THE SCREEN STAYS WITH HER.
+       *
+       * On the list immediately, so nothing can lose her: a reload, a tapped
+       * tab or a skipped handover all find her where she belongs. But the
+       * screen does not drop onto the grid behind her. Her first minute as a
+       * shimmering rectangle among finished companions reads as a broken
+       * tile, not as hers being made -- so the wait gets its own screen, and
+       * hands over to the invitation once there is something to invite them
+       * to.
+       */
       setCompanions((prev) => [companion, ...(prev ?? [])]);
       setCreatingAnother(false);
+      setJustMade(companion.id);
     } catch (err) {
       if (err instanceof ApiRequestError && err.status === 401) {
         throw new MyAiSignInRequired();
       }
       throw err;
+    }
+  };
+
+  /**
+   * Her first wardrobe photograph, commissioned from the invitation.
+   *
+   * ── WHY THIS SCREEN STARTS IT AND THEN SAYS NOTHING MORE ───────────────
+   *
+   * It hands the render to the shell's watcher and never announces one
+   * itself. That is deliberate. `RenderWatcher` stands down only on routes
+   * ABOUT HER (`/my-ai/<id>`); this route is not one, so it stays armed here
+   * and will announce the photograph. If this screen announced it too, a
+   * customer who stayed on the grid would get two notices for one
+   * photograph, stacked at the same fixed position. That bug has been fixed
+   * once already, and the way it stays fixed is the invariant the gallery
+   * tests pin: exactly one screen announces a given render. Here it is the
+   * watcher's, and this screen does not compete for it.
+   */
+  const createOfferPhoto = async (
+    companionId: string,
+    name: string,
+    outfit: string,
+  ): Promise<MyAiPhotoAttempt> => {
+    if (creating.current) return PHOTO_ALREADY_IN_FLIGHT;
+    creating.current = true;
+    setStarting(true);
+    try {
+      /*
+       * One key per intention, as wherever a render is commissioned: the
+       * server pays a provider against it, so a reply lost on the way back
+       * must not become a second photograph when somebody presses again.
+       */
+      const intent = `photo:${companionId}`;
+      const requestKey = requestKeys.current.take(intent);
+      const { photo } = await myAiApi.createPhoto(
+        companionId,
+        { style: 'glam', outfit },
+        requestKey,
+      );
+      requestKeys.current.retire(intent);
+      watchRender({ companionId, name, photoId: photo.id });
+      /*
+       * The invitation has been taken, so it stops inviting -- here and on
+       * her own page, which reads the same record. Someone who has dressed
+       * her once knows the wardrobe is there.
+       */
+      rememberDressPromptDismissed(companionId);
+      setJustMade(null);
+      return { ok: true };
+    } catch (err) {
+      const needsCredits = err instanceof ApiRequestError && err.code === 'insufficient_credits';
+      const message =
+        err instanceof ApiRequestError
+          ? err.message
+          : 'We could not start that photo. Please try again.';
+      /*
+       * Returned rather than thrown, and NOT put in this page's notice: the
+       * sheet is over the top of it and shows the reason where it will be
+       * read. Nothing was charged, and the offer is untouched.
+       */
+      return { ok: false, message, needsCredits };
+    } finally {
+      creating.current = false;
+      setStarting(false);
     }
   };
 
@@ -206,6 +341,44 @@ export default function MyAiPage() {
    * ---------------------------------------------------------------- */
   if (companions === null) {
     return <div className="py-16 text-center text-sm text-zinc-500">Loading…</div>;
+  }
+
+  /* ---------------------------------------------------------------- *
+   * She is being made — the wait, on a screen of its own
+   *
+   * The minute she takes belongs to her. It is the same animation her
+   * tile and her page already use, at the size the moment deserves,
+   * rather than a placeholder in a grid of finished companions.
+   *
+   * SKIPPING IS ALWAYS AVAILABLE. A screen with no way off it becomes a
+   * trap the moment a provider job stalls, and the poll behind this one
+   * is bounded — it gives up after three minutes. She is already on the
+   * list by now, so leaving loses nothing at all.
+   * ---------------------------------------------------------------- */
+  if (her !== null && handingOver) {
+    return (
+      <PageContainer>
+        <div className="mx-auto flex w-full max-w-sm flex-col gap-4">
+          <PageHeader
+            eyebrow="My AI"
+            title={`Making ${her.name}`}
+            subtitle="This takes about a minute. Stay here and we'll show you what's next."
+          />
+          <div className="relative aspect-[3/4] overflow-hidden rounded-2xl border border-zinc-800">
+            <CreatingPortrait
+              label={her.status === 'ready' ? 'Her photo is developing' : 'Creating…'}
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => setJustMade(null)}
+            className="self-center text-xs font-medium text-zinc-500 transition-colors hover:text-zinc-300"
+          >
+            Skip to my companions
+          </button>
+        </div>
+      </PageContainer>
+    );
   }
 
   /* ---------------------------------------------------------------- *
@@ -273,6 +446,37 @@ export default function MyAiPage() {
         <p className="rounded-lg border border-zinc-800 bg-zinc-900/60 px-3 py-2 text-xs text-zinc-400">
           {notice}
         </p>
+      )}
+
+      {/*
+        SHE IS READY — the invitation, over the grid she has just joined.
+
+        The last beat of the handover: the wait had a screen to itself, this
+        interrupts, and either way out leaves the customer exactly where they
+        were going anyway. It opens only once her provider save has landed,
+        so the offer it names has been granted and its button works.
+      */}
+      {her !== null && (
+        <IntroOfferPopup
+          companion={her}
+          /* The sheet runs its own second-by-second clock: see its header. */
+          clock={clock}
+          /* So the sheet can price the button rather than discover it. */
+          balance={balance}
+          /*
+           * Her portrait has settled by the time this opens, so the only
+           * thing left to collide with is a render started elsewhere on this
+           * account — which the server refuses rather than queues.
+           */
+          renderInProgress={renderRunning}
+          busy={starting}
+          onPick={(outfit) => createOfferPhoto(her.id, her.name, outfit)}
+          onDismiss={() => {
+            /* Closing costs nothing: the offer lives on her record. */
+            rememberDressPromptDismissed(her.id);
+            setJustMade(null);
+          }}
+        />
       )}
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
