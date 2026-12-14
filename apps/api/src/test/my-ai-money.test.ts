@@ -206,6 +206,9 @@ async function companion(
       age: 24,
       voice: 'Serena',
       attributes: {
+        artStyle: 'realistic',
+        conversationStyle: 'flirty',
+        relationshipStatus: '',
         ethnicity: 'latina',
         hairColour: 'blonde',
         hairStyle: 'shoulder',
@@ -478,6 +481,9 @@ describe('the same tap making her, arriving twice', () => {
 
     const draft = {
       name: 'Ada', age: 24, voice: 'Serena',
+      artStyle: 'realistic',
+      conversationStyle: 'flirty',
+      relationshipStatus: '',
       ethnicity: 'latina', hairColour: 'blonde', hairStyle: 'shoulder', eyeColour: 'green',
       figure: 'curvy', breasts: 'large', butt: 'medium',
       personality: 'flirty', relationship: 'girlfriend', job: 'nurse', interests: ['yoga'],
@@ -510,6 +516,9 @@ describe('the same tap making her, arriving twice', () => {
     const { createCompanion } = await import('../services/my-ai/my-ai-service.js');
     const draft = {
       name: 'Ada', age: 24, voice: 'Serena',
+      artStyle: 'realistic',
+      conversationStyle: 'flirty',
+      relationshipStatus: '',
       ethnicity: 'latina', hairColour: 'blonde', hairStyle: 'shoulder', eyeColour: 'green',
       figure: 'curvy', breasts: 'large', butt: 'medium',
       personality: 'flirty', relationship: 'girlfriend', job: 'nurse', interests: ['yoga'],
@@ -526,6 +535,9 @@ describe('the same tap making her, arriving twice', () => {
     const { createCompanion } = await import('../services/my-ai/my-ai-service.js');
     const draft = {
       name: 'Ada', age: 24, voice: 'Serena',
+      artStyle: 'realistic',
+      conversationStyle: 'flirty',
+      relationshipStatus: '',
       ethnicity: 'latina', hairColour: 'blonde', hairStyle: 'shoulder', eyeColour: 'green',
       figure: 'curvy', breasts: 'large', butt: 'medium',
       personality: 'flirty', relationship: 'girlfriend', job: 'nurse', interests: ['yoga'],
@@ -1373,6 +1385,9 @@ describe('how many companions one account may hold', () => {
         name: 'Third',
         age: 24,
         voice: 'Serena',
+        artStyle: 'realistic',
+        conversationStyle: 'flirty',
+        relationshipStatus: '',
         ethnicity: 'latina',
         hairColour: 'blonde',
         hairStyle: 'shoulder',
@@ -1425,6 +1440,9 @@ describe('creating a companion', () => {
         name: 'Nadia',
         age: 24,
         voice: 'Serena',
+        artStyle: 'realistic',
+        conversationStyle: 'flirty',
+        relationshipStatus: '',
         ethnicity: 'latina',
         hairColour: 'blonde',
         hairStyle: 'shoulder',

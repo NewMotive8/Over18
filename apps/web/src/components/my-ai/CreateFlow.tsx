@@ -4,6 +4,11 @@ import {
   MY_AI_BREASTS,
   MY_AI_BUTTS,
   MY_AI_DEFAULT_AGE,
+  MY_AI_ART_STYLES,
+  MY_AI_CONVERSATION_STYLES,
+  MY_AI_RELATIONSHIP_STATUSES,
+  isMyAiArtStyle,
+  MY_AI_DEFAULT_ART_STYLE,
   MY_AI_ETHNICITIES,
   MY_AI_EYE_COLOURS,
   MY_AI_FIGURES,
@@ -22,6 +27,7 @@ import {
   myAiEthnicityTileUrl,
   myAiTileUrl,
   type MyAiDraft,
+  type MyAiArtStyle,
   type MyAiEthnicity,
   type MyAiPhotoField,
 } from '@over18/shared';
@@ -71,7 +77,27 @@ import { MyAiSignInRequired, myAiDraftStash } from '../../lib/myAiDraft';
  * If the file is missing the card still renders and is still selectable: the
  * label sits on the card's own dark tint, and the next load tries again.
  */
-const REALISTIC_ART = '/create/style-realistic.jpg';
+/**
+ * The sample on each style card, under the web app's own public assets like
+ * every other tile, so the first screen of the flow needs no API and no
+ * provider.
+ *
+ * THE SAME WOMAN IN ALL FIVE. That is the whole point of the screen: the only
+ * thing differing between these pictures is the medium, so a person can see
+ * what "webtoon" means rather than read the word. Rendering five different
+ * women would compare faces instead of styles.
+ *
+ * A missing file still renders a selectable card: an `<img>` with `alt=""`
+ * that fails draws nothing, the label sits on the card's own dark tint, and
+ * the next load tries again. See the note on the removed onError latch.
+ */
+const STYLE_ART: Record<string, string> = {
+  realistic: '/create/style-realistic.jpg',
+  anime: '/create/style-anime.jpg',
+  webtoon: '/create/style-webtoon.jpg',
+  watercolour: '/create/style-watercolour.jpg',
+  artificial: '/create/style-artificial.jpg',
+};
 
 /** Pre-filled so the confirm screen is never an empty form. */
 const SUGGESTED_NAMES = [
@@ -79,9 +105,100 @@ const SUGGESTED_NAMES = [
   'Luna', 'Zara', 'Mia', 'Leila', 'Naomi', 'Jade', 'Yuna', 'Camila',
 ];
 
+/**
+ * The chip that means "no override": an id that cannot collide with a real
+ * status, mapped back to the empty string the moment it is chosen, so nothing
+ * downstream ever sees it. The draft stores absence as '' exactly as before.
+ */
+/** Every style that is drawn rather than photographed. */
+const DRAWN_STYLES = MY_AI_ART_STYLES.filter((s) => s.drawn);
+
+/** What the Anime card opens on, and what it means by default. */
+const DEFAULT_DRAWN = 'anime' as const;
+
+const DRAWN_LABEL: Record<string, string> = Object.fromEntries(
+  MY_AI_ART_STYLES.map((s) => [s.id, s.label + ' - ' + s.blurb]),
+);
+
+/**
+ * One pickable style, at either level of the question.
+ *
+ * Shared so the four small cards cannot drift from the two large ones: the
+ * check mark, the gradient the label sits on and the chosen border are the
+ * same thing in both places because they are the same component.
+ *
+ * NO onError LATCH ON THE IMAGE, deliberately. It used to flip a `broken`
+ * flag and unmount the <img> for the rest of the session, which was strictly
+ * worse than leaving it: a failed `<img>` with `alt=""` draws nothing anyway,
+ * so the flag bought no visual change and cost a one-way door -- one slow
+ * request, or a 404 cached from before the file was deployed, blanked the
+ * first screen of the flow with no way back but a hard refresh. Left alone,
+ * the browser retries on the next load and the card heals itself.
+ */
+function StyleCard({
+  id, label, blurb, art, chosen, onPick, small,
+}: {
+  id: string;
+  label: string;
+  blurb: string;
+  art: string | undefined;
+  chosen: boolean;
+  onPick: () => void;
+  small?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      data-style={id}
+      aria-checked={chosen}
+      onClick={onPick}
+      className={`relative block overflow-hidden rounded-xl border text-left transition ${
+        chosen ? 'border-rose-500 ring-1 ring-rose-500' : 'border-zinc-800 hover:border-zinc-700'
+      }`}
+    >
+      <div className="relative aspect-[3/4] w-full bg-zinc-900">
+        <img src={art} alt="" className="h-full w-full object-cover" />
+        <span
+          className={`pointer-events-none absolute inset-x-0 bottom-0 flex flex-col bg-gradient-to-t from-black/90 via-black/50 to-transparent ${
+            small ? 'px-1.5 pb-1.5 pt-6' : 'px-3 pb-2.5 pt-8'
+          }`}
+        >
+          <span className={`font-semibold text-white ${small ? 'text-xs leading-tight' : 'text-base'}`}>
+            {label}
+          </span>
+          {!small && <span className="text-xs text-zinc-300">{blurb}</span>}
+        </span>
+        {chosen && (
+          <span
+            aria-hidden
+            className={`absolute right-1.5 top-1.5 flex items-center justify-center rounded-full bg-rose-500 text-white shadow ${
+              small ? 'h-4 w-4' : 'h-6 w-6'
+            }`}
+          >
+            <svg width={small ? '9' : '13'} height={small ? '9' : '13'} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.4" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M20 6 9 17l-5-5" />
+            </svg>
+          </span>
+        )}
+      </div>
+    </button>
+  );
+}
+
+const IMPLIED = '__implied__';
+
+const RELATIONSHIP_STATUS_CHOICES = [
+  { id: IMPLIED, label: 'Leave it implied' },
+  ...MY_AI_RELATIONSHIP_STATUSES,
+];
+
 const pickName = () => SUGGESTED_NAMES[Math.floor(Math.random() * SUGGESTED_NAMES.length)];
 
-type Draft = Omit<MyAiDraft, 'ethnicity'> & { ethnicity: MyAiEthnicity | '' };
+type Draft = Omit<MyAiDraft, 'ethnicity' | 'artStyle'> & {
+  ethnicity: MyAiEthnicity | '';
+  artStyle: MyAiArtStyle;
+};
 
 const STEP_TITLES = [
   { title: 'Realistic or anime', sub: 'How she should look.' },
@@ -106,7 +223,7 @@ const STEP_FIELDS: readonly (readonly (keyof Draft)[])[] = [
    * having no way to name her at all. A thing the user is meant to decide
    * belongs on a step with a heading, not folded into a summary.
    */
-  ['name', 'age', 'personality', 'relationship'],
+  ['name', 'age', 'personality', 'conversationStyle', 'relationship'],
   [],
 ];
 
@@ -132,7 +249,6 @@ export default function CreateFlow({ onSubmit }: CreateFlowProps) {
    * in it. It is still a real selection with a real tick, so when the Anime
    * path lands this step becomes a genuine choice without being rebuilt.
    */
-  const [style, setStyle] = useState<'realistic'>('realistic');
   const [editing, setEditing] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -141,6 +257,8 @@ export default function CreateFlow({ onSubmit }: CreateFlowProps) {
 
   const [draft, setDraft] = useState<Draft>(() => ({
     ethnicity: '',
+    conversationStyle: MY_AI_CONVERSATION_STYLES[0].id,
+    relationshipStatus: '',
     hairColour: '',
     hairStyle: '',
     eyeColour: '',
@@ -156,6 +274,18 @@ export default function CreateFlow({ onSubmit }: CreateFlowProps) {
     interests: [],
     // Whatever survived validation wins over the defaults above.
     ...restored?.draft,
+    /*
+     * AFTER the spread, and narrowed rather than trusted.
+     *
+     * A restored draft comes back from storage, where it may have been
+     * written by an older build that had no style at all, or edited by hand.
+     * The cards map over `MY_AI_ART_STYLES`, so nothing a person can click
+     * is invalid -- but the restored value never passed through them, and an
+     * unknown style is a 400 from the provider at the very end of the flow.
+     */
+    artStyle: isMyAiArtStyle(restored?.draft?.artStyle)
+      ? restored.draft.artStyle
+      : MY_AI_DEFAULT_ART_STYLE,
   }));
 
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) =>
@@ -179,8 +309,11 @@ export default function CreateFlow({ onSubmit }: CreateFlowProps) {
    * it returns null rather than guessing at a default set, because a tile from
    * the wrong ethnicity is worse than no tile.
    */
+  const { artStyle } = draft;
+  const isDrawn = DRAWN_STYLES.some((s) => s.id === artStyle);
+
   const tile = (field: MyAiPhotoField) => (optionId: string) =>
-    ethnicity ? myAiTileUrl(field, optionId, ethnicity) : null;
+    ethnicity ? myAiTileUrl(field, optionId, ethnicity, artStyle) : null;
 
   /**
    * Warm the next two steps' photographs the moment an ethnicity is picked.
@@ -285,74 +418,64 @@ export default function CreateFlow({ onSubmit }: CreateFlowProps) {
        * Step 1 — realistic or anime
        * ---------------------------------------------------------------- */}
       {step === 0 && (
-        <div role="radiogroup" aria-label="Style" data-group="style" className="grid grid-cols-2 gap-3">
-          <button
-            type="button"
-            role="radio"
-            data-style="realistic"
-            aria-checked={style === 'realistic'}
-            onClick={() => setStyle('realistic')}
-            className={`relative block overflow-hidden rounded-xl border text-left transition ${
-              style === 'realistic'
-                ? 'border-rose-500 ring-1 ring-rose-500'
-                : 'border-zinc-800 hover:border-zinc-700'
-            }`}
-          >
-            <div className="relative aspect-[3/4] w-full bg-zinc-900">
-              {/*
-               * NO onError LATCH HERE, deliberately removed.
-               *
-               * It used to flip a `broken` flag and unmount the <img> for the
-               * rest of the session. That is strictly worse than leaving the
-               * element alone: an `<img>` with `alt=""` that fails renders
-               * nothing anyway — the card falls back to its own dark tint and
-               * the label either way — so the flag bought no visual change and
-               * cost a one-way door. One slow or failed request (or, as
-               * happened here, a 404 cached from a load made before the file
-               * was deployed) blanked the first screen of the flow with no way
-               * to recover but a hard refresh. Without the flag the browser
-               * simply retries on the next load and the card heals itself.
-               */}
-              <img
-                src={REALISTIC_ART}
-                alt=""
-                decoding="async"
-                className="h-full w-full object-cover"
-              />
-              <span className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col bg-gradient-to-t from-black/90 via-black/50 to-transparent px-3 pb-2.5 pt-8">
-                <span className="text-base font-semibold text-white">Realistic</span>
-                <span className="text-xs text-zinc-300">Photo-real</span>
-              </span>
-              {style === 'realistic' && (
-                <span
-                  aria-hidden
-                  className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-rose-500 text-white shadow"
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.4" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M20 6 9 17l-5-5" />
-                  </svg>
-                </span>
-              )}
-            </div>
-          </button>
+        <div className="flex flex-col gap-4">
+          {/*
+           * TWO CARDS, not five. The top-level question is "photograph or
+           * drawing", because that is the one a person already has an answer
+           * to before they arrive. Which KIND of drawing is a second question
+           * and only exists for the people who said drawing -- putting all
+           * five side by side asked everyone to rank watercolour against a
+           * photograph, which is not a comparison anybody is making.
+           *
+           * Realistic is untouched by all of this: same card, same art, same
+           * single tap to a flow that behaves exactly as it did.
+           */}
+          <div role="radiogroup" aria-label="Style" data-group="style" className="grid grid-cols-2 gap-3">
+            <StyleCard
+              id="realistic"
+              label="Realistic"
+              blurb="Photo-real"
+              art={STYLE_ART.realistic}
+              chosen={!isDrawn}
+              onPick={() => set('artStyle', 'realistic')}
+            />
+            <StyleCard
+              id="anime"
+              label="Anime"
+              blurb={isDrawn ? DRAWN_LABEL[draft.artStyle] : 'Drawn, not photographed'}
+              art={STYLE_ART[isDrawn ? draft.artStyle : 'anime']}
+              chosen={isDrawn}
+              onPick={() => set('artStyle', DEFAULT_DRAWN)}
+            />
+          </div>
 
           {/*
-           * Anime is visible and disabled rather than absent. Leaving it out
-           * would make the five-step flow look like the whole product; showing
-           * it greyed says the choice exists and is not ready, which is the
-           * truth and sets up the second path without pretending.
+           * The second question, and only for the people it applies to.
+           *
+           * Shown in place rather than on a step of its own: it keeps the
+           * flow at five steps, and it keeps the four samples on the same
+           * screen as the card that opened them, so the comparison the user
+           * came here to make is never a thing they have to remember.
            */}
-          <div
-            aria-disabled
-            className="relative cursor-not-allowed overflow-hidden rounded-xl border border-zinc-800 opacity-60"
-          >
-            <div className="relative flex aspect-[3/4] w-full items-end bg-zinc-900">
-              <span className="flex w-full flex-col px-3 pb-2.5">
-                <span className="text-base font-semibold text-zinc-300">Anime</span>
-                <span className="text-xs text-zinc-500">Coming soon</span>
-              </span>
+          {isDrawn && (
+            <div role="radiogroup" aria-label="Anime style" data-group="drawn">
+              <p className="mb-2 text-sm text-zinc-400">Which kind?</p>
+              <div className="grid grid-cols-4 gap-2">
+                {DRAWN_STYLES.map((option) => (
+                  <StyleCard
+                    key={option.id}
+                    id={option.id}
+                    label={option.label}
+                    blurb={option.blurb}
+                    art={STYLE_ART[option.id]}
+                    chosen={draft.artStyle === option.id}
+                    onPick={() => set('artStyle', option.id)}
+                    small
+                  />
+                ))}
+              </div>
             </div>
-          </div>
+          )}
         </div>
       )}
 
@@ -367,7 +490,7 @@ export default function CreateFlow({ onSubmit }: CreateFlowProps) {
           options={MY_AI_ETHNICITIES}
           value={draft.ethnicity || null}
           onChange={(id) => set('ethnicity', id as MyAiEthnicity)}
-          tileUrl={(id) => myAiEthnicityTileUrl(id as MyAiEthnicity)}
+          tileUrl={(id) => myAiEthnicityTileUrl(id as MyAiEthnicity, artStyle)}
         />
       )}
 
@@ -454,7 +577,35 @@ export default function CreateFlow({ onSubmit }: CreateFlowProps) {
           </div>
 
           <OptionChips label="Personality" name="personality" options={MY_AI_PERSONALITIES} value={draft.personality || null} onChange={(v) => set('personality', v)} />
+          {/*
+           * WHO she is, then HOW she says it. Two chip rows rather than one
+           * because the provider keeps them as two fields and they genuinely
+           * come apart: a dominant woman who is shy and soft-spoken is a
+           * different companion from a dominant woman who is foul-mouthed,
+           * and before this the provider picked which one you got.
+           */}
+          <OptionChips label="How she talks" name="conversationStyle" options={MY_AI_CONVERSATION_STYLES} value={draft.conversationStyle || null} onChange={(v) => set('conversationStyle', v)} />
           <OptionChips label="She is your…" name="relationship" options={MY_AI_RELATIONSHIPS} value={draft.relationship || null} onChange={(v) => set('relationship', v)} />
+
+          {/*
+           * THE ONLY OPTIONAL CHOICE IN THE FLOW, and it needs its own way
+           * out because of it. Every other row here is answered or the step
+           * does not advance; this one is already answered by the row above
+           * it -- a girlfriend is in a relationship -- and exists only for
+           * when that implication is wrong.
+           *
+           * So it has an explicit "Leave it implied" chip rather than a
+           * clear-by-tapping-again gesture nobody would find, and the label
+           * says what the implication is rather than leaving the user to
+           * guess what blank means.
+           */}
+          <OptionChips
+            label="Her status (optional)"
+            name="relationshipStatus"
+            options={RELATIONSHIP_STATUS_CHOICES}
+            value={draft.relationshipStatus || IMPLIED}
+            onChange={(v) => set('relationshipStatus', v === IMPLIED ? '' : v)}
+          />
         </div>
       )}
 

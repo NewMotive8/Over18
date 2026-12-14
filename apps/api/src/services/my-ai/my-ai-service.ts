@@ -206,9 +206,10 @@ export async function createCompanion(
   requestKey?: string | null,
 ): Promise<UserCompanionRow> {
   const {
-    name, age, voice,
+    name, age, voice, artStyle,
     ethnicity, hairColour, hairStyle, eyeColour,
     figure, breasts, butt, personality, relationship, job, interests,
+    conversationStyle, relationshipStatus,
   } = draft;
 
   const [row] = await db
@@ -219,6 +220,9 @@ export async function createCompanion(
       age,
       voice,
       attributes: {
+        artStyle,
+        conversationStyle,
+        relationshipStatus,
         ethnicity, hairColour, hairStyle, eyeColour,
         figure, breasts, butt, personality, relationship, job, interests,
       },

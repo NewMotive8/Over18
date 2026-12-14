@@ -619,6 +619,12 @@ export * from './profileDivergence.js';
  * values (see myAi.ts).
  */
 export {
+  MY_AI_ART_STYLES,
+  MY_AI_DEFAULT_ART_STYLE,
+  isMyAiArtStyle,
+  tileSetFor,
+  MY_AI_CONVERSATION_STYLES,
+  MY_AI_RELATIONSHIP_STATUSES,
   MY_AI_ETHNICITIES,
   MY_AI_HAIR_COLOURS,
   MY_AI_HAIR_STYLES,
@@ -666,6 +672,7 @@ export {
   type MyAiOption,
   type MyAiDraft,
   type MyAiCompanion,
+  type MyAiArtStyle,
   type MyAiAttributes,
   type MyAiStatus,
   type MyAiPortraitStatus,

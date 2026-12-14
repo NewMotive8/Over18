@@ -47,6 +47,9 @@ const tap = (over: Record<string, unknown> = {}) => ({
 });
 
 const VALID_DRAFT: MyAiDraft = {
+  artStyle: 'realistic',
+  conversationStyle: 'flirty',
+  relationshipStatus: '',
   ethnicity: 'latina',
   hairColour: 'blonde',
   hairStyle: 'shoulder',
@@ -119,6 +122,9 @@ async function giveCompanion(
       age: 24,
       voice: 'Serena',
       attributes: {
+        artStyle: 'realistic',
+        conversationStyle: 'flirty',
+        relationshipStatus: '',
         ethnicity: 'latina', hairColour: 'blonde', hairStyle: 'shoulder', eyeColour: 'green',
         figure: 'curvy', breasts: 'large', butt: 'medium', personality: 'flirty',
         relationship: 'girlfriend', job: 'nurse', interests: ['yoga'],
@@ -892,6 +898,9 @@ describe('what the model is told about her', () => {
       name: 'Maya',
       age: 24,
       attributes: {
+        artStyle: 'realistic',
+        conversationStyle: 'flirty',
+        relationshipStatus: '',
         ethnicity: 'latina', hairColour: 'blonde', hairStyle: 'shoulder', eyeColour: 'green',
         figure: 'curvy', breasts: 'large', butt: 'medium', personality: 'flirty',
         relationship: 'girlfriend', job: 'nurse', interests: ['yoga', 'travel'],
@@ -933,6 +942,9 @@ describe('what the model is told about her', () => {
         name: 'Maya',
         age: 24,
         attributes: {
+          artStyle: 'realistic',
+          conversationStyle: 'flirty',
+          relationshipStatus: '',
           ethnicity: 'latina', hairColour: 'blonde', hairStyle: stored, eyeColour: 'green',
           figure: 'curvy', breasts: 'large', butt: 'medium', personality: 'flirty',
           relationship: 'girlfriend', job: 'nurse', interests: [],

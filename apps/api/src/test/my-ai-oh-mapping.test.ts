@@ -38,6 +38,9 @@ import {
  */
 
 const BASE: MyAiAttributes = {
+  artStyle: 'realistic',
+  conversationStyle: 'flirty',
+  relationshipStatus: '',
   ethnicity: 'latina',
   hairColour: 'blonde',
   hairStyle: 'wavy',
@@ -448,6 +451,9 @@ describe('what she wears, and where she stands', () => {
  */
 describe('dressing her', () => {
   const attributes = (): MyAiAttributes => ({
+    artStyle: 'realistic',
+    conversationStyle: 'flirty',
+    relationshipStatus: '',
     ethnicity: 'latina', hairColour: 'blonde', hairStyle: 'wavy', eyeColour: 'green',
     figure: 'curvy', breasts: 'large', butt: 'medium', personality: 'flirty',
     relationship: 'girlfriend', job: 'nurse', interests: ['yoga'],

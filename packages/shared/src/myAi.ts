@@ -46,6 +46,69 @@ export interface MyAiOption {
  * option set is identical across all five precisely so no choice here leads to
  * a narrower flow afterwards.
  */
+/* ------------------------------------------------------------------ *
+ * Step 1 - how she is drawn
+ * ------------------------------------------------------------------ */
+
+/**
+ * ── HER ART STYLE, AND WHY IT IS THE FIRST THING ASKED ──────────────────────
+ *
+ * OhAPI's own `style` enum, exactly: any other value is a 400. Their words
+ * for what each one is are kept in `blurb`, because a person choosing between
+ * "webtoon" and "anime" cannot be expected to know the difference and the
+ * provider is the only authority on what it will actually draw.
+ *
+ * IT IS FIXED FOR LIFE. The provider stores the style on the character and
+ * every later image job follows it, so this is not a filter over one picture:
+ * it is what she is. That is why it is asked before anything else and why it
+ * cannot be changed afterwards -- there is no re-style endpoint, only a new
+ * character.
+ *
+ * `realistic` leads because it is the provider's own default and the only one
+ * with a complete tile set behind it. See `myAiTileUrl`.
+ */
+export const MY_AI_ART_STYLES = [
+  {
+    id: 'realistic',
+    label: 'Realistic',
+    blurb: 'Photo-real',
+    drawn: false,
+  },
+  {
+    id: 'anime',
+    label: 'Anime',
+    blurb: 'TV anime, flat cel shading',
+    drawn: true,
+  },
+  {
+    id: 'webtoon',
+    label: 'Webtoon',
+    blurb: 'Korean webtoon, smooth gradient shading',
+    drawn: true,
+  },
+  {
+    id: 'watercolour',
+    label: 'Watercolour',
+    blurb: 'Soft watercolour illustration',
+    drawn: true,
+  },
+  {
+    id: 'artificial',
+    label: 'Hyper-real',
+    blurb: 'Glossy, vivid, larger than life',
+    drawn: true,
+  },
+] as const;
+
+export type MyAiArtStyle = (typeof MY_AI_ART_STYLES)[number]['id'];
+
+/** The provider's default, and the one style with a full tile set. */
+export const MY_AI_DEFAULT_ART_STYLE: MyAiArtStyle = 'realistic';
+
+export function isMyAiArtStyle(value: unknown): value is MyAiArtStyle {
+  return MY_AI_ART_STYLES.some((s) => s.id === value);
+}
+
 export const MY_AI_ETHNICITIES = [
   { id: 'white', label: 'White' },
   { id: 'latina', label: 'Latina' },
@@ -294,6 +357,16 @@ export const MY_AI_NAME_MAX_LENGTH = 40;
  * URL, never a prompt. The server composes all three.
  */
 export interface MyAiDraft {
+  /** How she is drawn. Fixed at creation; see MY_AI_ART_STYLES. */
+  artStyle: string;
+  /** The voice she says things in, as against who she is. Required. */
+  conversationStyle: string;
+  /**
+   * OPTIONAL override of the status her relationship already implies. Empty
+   * string means "leave it implied", which is what every existing companion
+   * has. See MY_AI_RELATIONSHIP_STATUSES.
+   */
+  relationshipStatus: string;
   ethnicity: string;
   hairColour: string;
   hairStyle: string;
@@ -328,6 +401,13 @@ export interface MyAiDraft {
  */
 export type MyAiAttributes = Pick<
   MyAiDraft,
+  /*
+   * STORED, even though the provider also keeps it on the character and
+   * follows it for every later image. It is here because WE need it without
+   * asking them: the tiles a returning editor sees, and any badge that says
+   * how she is drawn, both have to resolve from our own row.
+   */
+  | 'artStyle'
   | 'ethnicity'
   | 'hairColour'
   | 'hairStyle'
@@ -336,7 +416,9 @@ export type MyAiAttributes = Pick<
   | 'breasts'
   | 'butt'
   | 'personality'
+  | 'conversationStyle'
   | 'relationship'
+  | 'relationshipStatus'
   | 'job'
   | 'interests'
 >;
@@ -435,6 +517,78 @@ export interface MyAiCompanion {
 const idsOf = (options: readonly MyAiOption[]) => options.map((o) => o.id);
 
 /** Every option list, keyed by the draft field it fills. Single-choice fields only. */
+/**
+ * ── HOW SHE TALKS ───────────────────────────────────────────────────────────
+ *
+ * OhAPI's `conversationStyle`, which we have never sent: the provider has
+ * been inventing it for every companion ever made. It is their vocabulary
+ * verbatim, because it is a closed list at their end, and the twenty are
+ * clean enough to show as they are -- unlike their 181 personalities or 291
+ * interests, which are user-contributed and full of near-duplicates.
+ *
+ * It is NOT the same as `personality`, which this flow already asks: that
+ * sets who she is (`personality` plus `attitude`), while this sets the voice
+ * she says it in. The provider keeps them as separate fields and so do we.
+ *
+ * Four are deliberately left out of their twenty: `Baby-talk / little space`,
+ * because the register reads as age-play next to a product that must never
+ * suggest it; and `Foul-mouthed & trashy`, `High-maintenance princess` and
+ * `Valley girl`, which are insults dressed as options. Nothing is lost that
+ * another entry does not already cover.
+ */
+export const MY_AI_CONVERSATION_STYLES = [
+  { id: 'flirty', label: 'Flirty & teasing' },
+  { id: 'shy', label: 'Shy & soft-spoken' },
+  { id: 'sweet', label: 'Sweet & innocent' },
+  { id: 'bubbly', label: 'Bubbly & giggly' },
+  { id: 'sarcastic', label: 'Sarcastic & witty' },
+  { id: 'bratty', label: 'Bratty & sassy' },
+  { id: 'dominant', label: 'Dominant & commanding' },
+  { id: 'submissive', label: 'Submissive & obedient' },
+  { id: 'chill', label: 'Low-key & chill' },
+  { id: 'proper', label: 'Proper & polite' },
+  { id: 'nerdy', label: 'Nerdy & rambling' },
+  { id: 'adoring', label: 'Constant compliments' },
+  { id: 'tsundere', label: 'Tsundere' },
+  { id: 'weeb', label: 'Anime speech' },
+  { id: 'southern', label: 'Southern drawl' },
+  { id: 'dirty', label: 'Dirty talk' },
+] as const satisfies readonly MyAiOption[];
+
+/**
+ * ── WHERE SHE STANDS WITH EVERYONE ELSE ─────────────────────────────────────
+ *
+ * OhAPI's `relationshipStatus`. This one is an OVERRIDE, not a new question,
+ * and that distinction is the whole reason it is optional.
+ *
+ * The flow already asks what she is TO THE USER -- girlfriend, roommate,
+ * colleague -- and each of those already implies a status, which is why
+ * `RELATIONSHIP` in oh-mapping sends one: a girlfriend is "In a relationship",
+ * a wife is "Married". Sending a second value for the same provider field
+ * from a second question would be two sources for one truth.
+ *
+ * So the derived status stands unless this is set. It exists because the
+ * implication is sometimes wrong in an interesting way: a colleague who is
+ * "Taken but bored", a roommate who is "Exclusively yours". Left blank -- the
+ * default -- nothing changes and the flow is exactly as it was.
+ */
+export const MY_AI_RELATIONSHIP_STATUSES = [
+  { id: 'single', label: 'Single' },
+  { id: 'looking', label: 'Single and looking' },
+  { id: 'notlooking', label: 'Single, not looking' },
+  { id: 'taken', label: 'In a relationship' },
+  { id: 'engaged', label: 'Engaged' },
+  { id: 'married', label: 'Married' },
+  { id: 'divorced', label: 'Divorced' },
+  { id: 'complicated', label: "It's complicated" },
+  { id: 'open', label: 'Open relationship' },
+  { id: 'situationship', label: 'Situationship' },
+  { id: 'bored', label: 'Taken but bored' },
+  { id: 'fwb', label: 'Friends with benefits' },
+  { id: 'dating', label: 'Dating around' },
+  { id: 'exclusive', label: 'Exclusively yours' },
+] as const satisfies readonly MyAiOption[];
+
 export const MY_AI_CHOICES = {
   ethnicity: MY_AI_ETHNICITIES,
   hairColour: MY_AI_HAIR_COLOURS,
@@ -444,6 +598,7 @@ export const MY_AI_CHOICES = {
   breasts: MY_AI_BREASTS,
   butt: MY_AI_BUTTS,
   personality: MY_AI_PERSONALITIES,
+  conversationStyle: MY_AI_CONVERSATION_STYLES,
   relationship: MY_AI_RELATIONSHIPS,
   voice: MY_AI_VOICES,
   job: MY_AI_JOBS,
@@ -461,6 +616,24 @@ export type MyAiChoiceField = keyof typeof MY_AI_CHOICES;
  */
 export function myAiDraftProblems(draft: Partial<MyAiDraft>): string[] {
   const problems: string[] = [];
+
+  /*
+   * Checked by its own predicate rather than through MY_AI_CHOICES, because
+   * the style is not an attribute of her appearance that the tiles can show:
+   * it is the medium everything else is drawn in, and the provider rejects an
+   * unknown value with a 400 rather than falling back.
+   */
+  if (!isMyAiArtStyle(draft.artStyle)) problems.push('artStyle');
+
+  /*
+   * Absent is CORRECT here, not merely tolerated: an unset status means the
+   * one her relationship implies, which is what every companion made before
+   * this field existed has. Only a value that is set and unknown is a fault.
+   */
+  const status = draft.relationshipStatus;
+  if (status !== undefined && status !== '' && !idsOf(MY_AI_RELATIONSHIP_STATUSES).includes(status)) {
+    problems.push('relationshipStatus');
+  }
 
   for (const [field, options] of Object.entries(MY_AI_CHOICES)) {
     const value = draft[field as MyAiChoiceField];
@@ -533,13 +706,42 @@ export function myAiTileUrl(
   field: MyAiPhotoField,
   optionId: string,
   ethnicity: MyAiEthnicity,
+  artStyle: MyAiArtStyle = MY_AI_DEFAULT_ART_STYLE,
 ): string {
-  return `/create/realistic/${ethnicity}/${TILE_STEM[field]}-${optionId}.jpg`;
+  return `/create/${tileSetFor(artStyle)}/${ethnicity}/${TILE_STEM[field]}-${optionId}.jpg`;
+}
+
+/**
+ * WHICH TILE SET A STYLE SHOWS, which is not always its own.
+ *
+ * A set is 31 tiles per ethnicity, 155 in all, and each one is a render the
+ * provider charged for. Only two sets exist: the photographs, and anime.
+ * Every other drawn style borrows the photographs.
+ *
+ * That borrowing is a KNOWN MISMATCH, not an oversight: someone choosing
+ * watercolour picks her hair from a photograph. It is accepted because the
+ * alternative is 465 further renders for the three styles least likely to be
+ * chosen, and because the tile's job is to show WHICH hair, not which style --
+ * the style was already chosen, with examples, on the screen before.
+ *
+ * To give a style its own set, drop 31 tiles per ethnicity under
+ * `/create/<id>/` and add it here. Nothing else changes.
+ */
+const TILE_SETS: Partial<Record<MyAiArtStyle, string>> = {
+  realistic: 'realistic',
+  anime: 'anime',
+};
+
+export function tileSetFor(artStyle: MyAiArtStyle): string {
+  return TILE_SETS[artStyle] ?? 'realistic';
 }
 
 /** The step-2 tile for an ethnicity itself — the only tile not inside a set. */
-export function myAiEthnicityTileUrl(ethnicity: MyAiEthnicity): string {
-  return `/create/realistic/ethnicity-${ethnicity}.jpg`;
+export function myAiEthnicityTileUrl(
+  ethnicity: MyAiEthnicity,
+  artStyle: MyAiArtStyle = MY_AI_DEFAULT_ART_STYLE,
+): string {
+  return `/create/${tileSetFor(artStyle)}/ethnicity-${ethnicity}.jpg`;
 }
 
 /* ------------------------------------------------------------------ *

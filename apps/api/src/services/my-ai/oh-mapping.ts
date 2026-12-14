@@ -1,4 +1,9 @@
-import type { MyAiAttributes } from '@over18/shared';
+import {
+  MY_AI_DEFAULT_ART_STYLE,
+  isMyAiArtStyle,
+  type MyAiArtStyle,
+  type MyAiAttributes,
+} from '@over18/shared';
 
 /**
  * Our option ids → OhAPI's vocabulary.
@@ -46,6 +51,7 @@ interface OhFragment {
   relationshipStyle?: string;
   /** Her status, so the provider stops inventing one that contradicts the dynamic. */
   relationshipStatus?: string;
+  conversationStyle?: string;
   /** Paired to the ethnicity tile, because `ethnicity` alone does not set the skin. */
   skinTone?: string;
   /** Paired to the figure, because an unsent shape contradicts the build. */
@@ -300,6 +306,58 @@ const PERSONALITY: Record<string, OhFragment> = {
  * and another `Married`. It is free text on the create schema, so the six
  * without a style can still say plainly where she stands.
  */
+/**
+ * How she talks, to the provider's own `conversationStyle` -- a field this
+ * product has never sent, so every companion made before now has one the
+ * provider invented.
+ *
+ * Their values verbatim, because the field is a closed list at their end: a
+ * near-miss is a 400, not a nearest match.
+ */
+const CONVERSATION: Record<string, string> = {
+  flirty: 'Flirty & teasing',
+  shy: 'Shy & soft-spoken',
+  sweet: 'Sweet & innocent',
+  bubbly: 'Bubbly & giggly',
+  sarcastic: 'Sarcastic & witty',
+  bratty: 'Bratty & sassy',
+  dominant: 'Dominant & commanding',
+  submissive: 'Submissive & obedient',
+  chill: 'Low-key & chill',
+  proper: 'Proper & polite',
+  nerdy: 'Nerdy & rambling',
+  adoring: 'Constant compliments & praise',
+  tsundere: 'Tsundere',
+  weeb: 'Weeb / anime speech',
+  southern: 'Country / southern drawl',
+  dirty: 'Dirty talk queen',
+};
+
+/**
+ * Her status, when the user overrode the one her relationship implies.
+ *
+ * ONLY CONSULTED WHEN SET. `RELATIONSHIP` below already sends a status for
+ * every dynamic, and that remains the default -- this table is applied over
+ * the top afterwards, so an unset override changes nothing at all. See the
+ * note on MY_AI_RELATIONSHIP_STATUSES.
+ */
+const RELATIONSHIP_STATUS: Record<string, string> = {
+  single: 'Single',
+  looking: 'Single and looking',
+  notlooking: 'Single not looking',
+  taken: 'In a relationship',
+  engaged: 'Engaged',
+  married: 'Married',
+  divorced: 'Divorced',
+  complicated: "It's complicated",
+  open: 'Open relationship',
+  situationship: 'Situationship',
+  bored: 'Taken but bored',
+  fwb: 'Friends with benefits',
+  dating: 'Dating around',
+  exclusive: 'Exclusively yours',
+};
+
 const RELATIONSHIP: Record<string, OhFragment> = {
   girlfriend: { relationshipStyle: 'Monogamous girlfriend', relationshipStatus: 'In a relationship' },
   wife: { relationshipStyle: 'Newlywed wife', relationshipStatus: 'Married' },
@@ -389,7 +447,8 @@ export interface OhCharacterPayload {
   dateOfBirth: string;
   nationality: string;
   ethnicity: string;
-  style: 'realistic';
+  /** One of OhAPI's own five. Any other value is a 400. */
+  style: MyAiArtStyle;
   contentLevel: string;
   eyeColour?: string;
   hairColour?: string;
@@ -401,6 +460,7 @@ export interface OhCharacterPayload {
   attitude?: string;
   relationshipStyle?: string;
   relationshipStatus?: string;
+  conversationStyle?: string;
   skinTone?: string;
   bodyShape?: string;
   nippleColour?: string;
@@ -640,7 +700,17 @@ export function toOhPayload(input: {
     dateOfBirth: dateOfBirthForAge(input.age, input.now),
     nationality: merged.nationality!,
     ethnicity: merged.ethnicity!,
-    style: 'realistic',
+    /*
+     * HER MEDIUM, and the provider keeps it: their docs say a drawn character
+     * holds its art style in every picture afterwards, so this one value
+     * decides what every photograph of her will ever look like.
+     *
+     * Defaulted rather than asserted. `artStyle` arrived after the first
+     * companions were made, so a row written before it exists has none, and
+     * the provider's own default is the honest reading of that absence -- it
+     * is what those companions were actually drawn in.
+     */
+    style: isMyAiArtStyle(a.artStyle) ? a.artStyle : MY_AI_DEFAULT_ART_STYLE,
     /*
      * `Sexy`, the provider's "suggestive/clothed" — NOT `Sex`, which is their
      * "explicit sexual content" and is why the first companion arrived naked.
@@ -667,7 +737,21 @@ export function toOhPayload(input: {
     skinTone: merged.skinTone,
     bodyShape: merged.bodyShape,
     nippleColour: merged.nippleColour,
-    relationshipStatus: merged.relationshipStatus,
+    /*
+     * The dynamic's implied status, UNLESS she was given one of her own.
+     * Applied here rather than in the merge so there is one visible place
+     * where the override wins, and so an unknown id falls back to the
+     * implication instead of sending nothing.
+     */
+    relationshipStatus:
+      RELATIONSHIP_STATUS[a.relationshipStatus ?? ''] ?? merged.relationshipStatus,
+    /*
+     * Her voice. Absent on every companion made before this field existed,
+     * and left to the provider in that case -- exactly as it was for them.
+     */
+    ...(CONVERSATION[a.conversationStyle ?? '']
+      ? { conversationStyle: CONVERSATION[a.conversationStyle] }
+      : {}),
     // Stated so the provider cannot invent them. See NEUTRAL.
     height: NEUTRAL.height,
     orientation: NEUTRAL.orientation,

@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import {
+  MY_AI_ART_STYLES,
+  MY_AI_ART_STYLES,
   MY_AI_CHOICES,
   MY_AI_ETHNICITIES,
   MY_AI_INTERESTS,
@@ -19,6 +21,9 @@ import { MY_AI_OUTFITS, MY_AI_PHOTO_IDEAS, myAiPhotoProblems } from '@over18/sha
 import { absoluteMediaUrl } from './media';
 
 const COMPLETE: MyAiDraft = {
+  artStyle: 'realistic',
+  conversationStyle: 'flirty',
+  relationshipStatus: '',
   ethnicity: 'latina',
   hairColour: 'blonde',
   hairStyle: 'shoulder',
@@ -105,8 +110,22 @@ describe('draft validation', () => {
   });
 
   it('reports every missing field on an empty draft', () => {
-    // 11 single-choice fields + name + age + interests.
-    expect(myAiDraftProblems({})).toHaveLength(Object.keys(MY_AI_CHOICES).length + 3);
+    // 11 single-choice fields + name + age + interests + artStyle.
+    expect(myAiDraftProblems({})).toHaveLength(Object.keys(MY_AI_CHOICES).length + 4);
+  });
+
+  /*
+   * Her style is checked on its own, OUTSIDE `MY_AI_CHOICES`, because it is
+   * not an attribute the tiles can show: it is the medium the rest is drawn
+   * in. These pin that it is genuinely required and genuinely closed, since
+   * the provider answers an unknown style with a 400 rather than a default.
+   */
+  it('requires a style, and only one the provider will accept', () => {
+    expect(myAiDraftProblems({ ...COMPLETE, artStyle: undefined })).toEqual(['artStyle']);
+    expect(myAiDraftProblems({ ...COMPLETE, artStyle: 'hentai' })).toEqual(['artStyle']);
+    for (const style of MY_AI_ART_STYLES) {
+      expect(myAiDraftProblems({ ...COMPLETE, artStyle: style.id })).toEqual([]);
+    }
   });
 
   it('refuses an id that is not on the list', () => {
@@ -214,7 +233,9 @@ describe('naming her is a step, not a row on the review', () => {
       new URL('../components/my-ai/CreateFlow.tsx', import.meta.url),
       'utf8',
     );
-    expect(flow).toContain("['name', 'age', 'personality', 'relationship'],");
+    expect(flow).toContain(
+      "['name', 'age', 'personality', 'conversationStyle', 'relationship'],",
+    );
     expect(flow).toContain('id="my-ai-name"');
     expect(flow).toContain('id="my-ai-age"');
   });
@@ -663,5 +684,75 @@ describe('choosing what she wears', () => {
     // cannot remember must still be dismissible.
     expect(prompt.match(/try \{/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
     expect(prompt).toContain('catch {');
+  });
+});
+
+/*
+ * ── THE TWO-LEVEL STYLE QUESTION ────────────────────────────────────────────
+ *
+ * Source guards, because this repo has no DOM test stack on purpose (see
+ * apps/web/vitest.config.ts) and the thing worth protecting here is a
+ * STRUCTURE: that the first screen asks photograph-or-drawing, and only then
+ * which drawing. Flattening it back to five side-by-side cards asks everyone
+ * to rank watercolour against a photograph, which is not a comparison anyone
+ * is making.
+ */
+describe('choosing how she is drawn', () => {
+  const flow = readFileSync(
+    new URL('../components/my-ai/CreateFlow.tsx', import.meta.url),
+    'utf8',
+  );
+
+  it('offers the four drawn kinds only after the drawn card is chosen', () => {
+    expect(flow).toContain('{isDrawn && (');
+    expect(flow).toContain('DRAWN_STYLES.map');
+  });
+
+  it('leaves the realistic path exactly one tap, as it has always been', () => {
+    expect(flow).toContain("onPick={() => set('artStyle', 'realistic')}");
+  });
+
+  it('opens the drawn card on a real style, never on an empty choice', () => {
+    expect(flow).toContain("const DEFAULT_DRAWN = 'anime' as const;");
+    expect(flow).toContain("onPick={() => set('artStyle', DEFAULT_DRAWN)}");
+  });
+
+  it('knows every drawn style from the shared list, not a second copy here', () => {
+    expect(flow).toContain('MY_AI_ART_STYLES.filter((s) => s.drawn)');
+    // Four drawn, one photographed: the split the screen is built on.
+    expect(MY_AI_ART_STYLES.filter((s) => s.drawn)).toHaveLength(4);
+    expect(MY_AI_ART_STYLES.filter((s) => !s.drawn).map((s) => s.id)).toEqual(['realistic']);
+  });
+
+  it('carries a sample for every style, so no card is a blank square', () => {
+    for (const style of MY_AI_ART_STYLES) {
+      expect(flow).toContain(`${style.id}: '/create/style-${style.id}.jpg'`);
+    }
+  });
+});
+
+/*
+ * Her status is the one optional answer in a flow where everything else is
+ * required, and it is optional because the question above it already implies
+ * an answer. These pin that absence stays absent.
+ */
+describe('the relationship status override', () => {
+  it('treats an unset status as correct, not as a missing answer', () => {
+    expect(myAiDraftProblems({ ...COMPLETE, relationshipStatus: '' })).toEqual([]);
+    expect(myAiDraftProblems({ ...COMPLETE, relationshipStatus: undefined })).toEqual([]);
+  });
+
+  it('still refuses one that is set and not on the list', () => {
+    expect(myAiDraftProblems({ ...COMPLETE, relationshipStatus: 'betrothed' })).toEqual([
+      'relationshipStatus',
+    ]);
+  });
+
+  it('never lets the no-override sentinel reach the draft', () => {
+    const flow = readFileSync(
+      new URL('../components/my-ai/CreateFlow.tsx', import.meta.url),
+      'utf8',
+    );
+    expect(flow).toContain("set('relationshipStatus', v === IMPLIED ? '' : v)");
   });
 });
