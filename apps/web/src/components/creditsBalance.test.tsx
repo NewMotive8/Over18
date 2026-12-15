@@ -66,6 +66,21 @@ describe('where the balance is shown', () => {
     expect(chat).toMatch(/<CreditsPill \/>/);
     expect(chat).not.toMatch(/<CreditBalance /);
   });
+
+  /**
+   * ONCE ON A PHONE TOO, WHICH IS WHERE CALL GOT ITS ROOM.
+   *
+   * The chat header used to carry its own pill at every width, so on a phone
+   * the identical balance appeared twice a thumb's width apart -- and the
+   * second one was the loudest thing in the row, which is why the Call button
+   * had to be small to fit beside it. Below `lg` the app bar's pill is the one
+   * that shows; from `lg` the app bar is gone and the desktop header defers to
+   * this one (`pageShowsCredits`), so it is still shown exactly once.
+   */
+  it('chat on a phone shows the balance in the app bar, not again beside Call', () => {
+    expect(read('pages/ChatPage.tsx')).toMatch(/<span className="hidden lg:block">\s*<CreditsPill \/>/);
+    expect(read('components/AppShell.tsx')).toContain("const pageShowsCredits = pathname.startsWith('/chat/');");
+  });
 });
 
 describe('the balance cannot go stale', () => {

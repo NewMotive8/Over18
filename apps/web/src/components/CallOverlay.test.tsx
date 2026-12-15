@@ -208,7 +208,7 @@ describe('the call button', () => {
     const html = button();
     expect(html).toContain('aria-label="Call Luna"');
     expect(html).not.toContain('disabled=""');
-    expect(html).toContain('>Call</button>');
+    expect(html).toContain('<span>Call</span>');
   });
 
   /**
@@ -224,6 +224,59 @@ describe('the call button', () => {
 
   it.each(['ended', 'error'] as const)('is available again after %s', (phase) => {
     expect(button({ phase })).not.toContain('disabled=""');
+  });
+});
+
+/**
+ * THE CTA IS AN INVITATION, NOT A FOOTNOTE.
+ *
+ * Reported from staging: the Call option on the chat screen was too small and
+ * not prominent enough. It was a 45x29 hairline outline with no icon, sitting
+ * beside a filled gold Credits pill twice its width -- the shape this app uses
+ * for a secondary setting.
+ *
+ * There is no layout in the node test environment, so these pin the markup that
+ * makes the difference: filled rather than outlined, a phone on it, and a
+ * thumb-sized target. A future restyle may change the colours; what must not
+ * come back is a small quiet button.
+ */
+describe('the Call CTA is the invitation on this screen', () => {
+  const cta = (over: Partial<CallState> = {}) =>
+    renderToStaticMarkup(
+      <CallButton state={state(over)} characterName="Luna" onStart={() => {}} />,
+    );
+  const idle = cta();
+
+  it('is filled in the brand colour, not a hairline outline', () => {
+    expect(idle).toContain('bg-gradient-to-br from-rose-500 to-rose-600');
+    expect(idle).not.toContain('border border-zinc-700');
+  });
+
+  it('carries the phone, so it reads as a call before it is read at all', () => {
+    expect(idle).toContain('<svg');
+    expect(idle).toContain('aria-hidden="true"');
+  });
+
+  it('is a thumb-sized target, not the old 29px pill', () => {
+    expect(idle).toContain('h-11');
+    expect(idle).not.toContain('py-1.5');
+    expect(idle).not.toContain('text-xs');
+  });
+
+  /** Still one control, still named for her, whatever it now looks like. */
+  it('says who is being called, for anyone who cannot see it', () => {
+    expect(idle).toContain('aria-label="Call Luna"');
+    expect(idle.match(/<button/g) ?? []).toHaveLength(1);
+  });
+
+  /**
+   * The busy label is the same button, so a call in progress never changes the
+   * width of the header or moves anything next to it.
+   */
+  it('keeps its shape while a call is running', () => {
+    const running = cta({ phase: 'active' });
+    expect(running).toContain('h-11');
+    expect(running).toContain('<span>On a call</span>');
   });
 });
 
@@ -322,7 +375,7 @@ describe('being short of Credits is not a failed call', () => {
     // The ATTRIBUTE, not the substring: the class list carries Tailwind's
     // `disabled:` variants whatever the state.
     expect(html).not.toContain('disabled=""');
-    expect(html).toContain('>Call</button>');
+    expect(html).toContain('<span>Call</span>');
     expect(html).not.toContain('On a call');
   });
 

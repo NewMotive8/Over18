@@ -488,18 +488,29 @@ export default function ChatPage() {
         <Link
           to={`/characters/${character.id}`}
           aria-label={`View ${character.displayName}'s profile`}
-          className="flex items-center gap-3"
+          className="flex min-w-0 items-center gap-3"
         >
           <CharacterAvatar name={character.displayName} src={avatar} size="sm" />
-          <div>
-            <h2 className="font-semibold leading-tight">{character.displayName}</h2>
+          <div className="min-w-0">
+            <h2 className="truncate font-semibold leading-tight">{character.displayName}</h2>
             <p className="text-xs text-zinc-500">Tap to view profile</p>
           </div>
         </Link>
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           <CallButton state={call.state} characterName={character.displayName} onStart={call.start} />
-          {/* Re-reads on navigation, on a purchase or spend, and on return to the tab. */}
-          <CreditsPill />
+          {/* ONE BALANCE ON THIS SCREEN, NOT TWO -- AND THE ROOM CALL NEEDED.
+              On a phone the app bar sitting directly above this header already
+              carries the Credits pill, so a second identical pill here was a
+              duplicate a thumb's width from the first, and it was the loudest
+              thing in the row: Call had to be small to fit beside it. From `lg`
+              the app bar is gone and the desktop header leaves its own pill out
+              for this route (AppShell's `pageShowsCredits`), so from there this
+              is the one that shows the balance.
+              Re-reads on navigation, on a purchase or spend, and on return to
+              the tab. */}
+          <span className="hidden lg:block">
+            <CreditsPill />
+          </span>
         </div>
       </header>
 

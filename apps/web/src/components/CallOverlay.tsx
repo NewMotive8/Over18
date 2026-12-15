@@ -69,6 +69,13 @@ export function statusLine(state: CallState, characterName: string): string {
 /**
  * The button that starts a call.
  *
+ * THE INVITATION, NOT A FOOTNOTE. A call is the most valuable thing this screen
+ * has to offer, so the button says so: her phone on a filled rose pill, a
+ * thumb-sized 44px tall, and the only accent in the chat header. It used to be
+ * a 45x29 hairline outline with no icon, narrower and quieter than the Credits
+ * balance beside it -- the shape this app uses for a secondary setting, not for
+ * the thing it wants to be taken up.
+ *
  * Disabled for every phase except the three a call can legitimately start from.
  * The controller refuses a duplicate start anyway, and the server refuses a
  * duplicate claim after that -- but a button that looks pressable and does
@@ -97,9 +104,11 @@ export function CallButton({
       onClick={onStart}
       disabled={busy}
       aria-label={`Call ${characterName}`}
-      className="rounded-full border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-rose-500/60 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-40"
+      data-testid="call-button"
+      className="inline-flex h-11 shrink-0 items-center gap-2 rounded-full bg-gradient-to-br from-rose-500 to-rose-600 px-4 text-sm font-semibold text-white shadow-lg shadow-rose-950/60 ring-1 ring-rose-400/50 transition hover:from-rose-400 hover:to-rose-500 active:scale-95 disabled:cursor-not-allowed disabled:from-zinc-800 disabled:to-zinc-800 disabled:text-zinc-400 disabled:shadow-none disabled:ring-zinc-700"
     >
-      {busy ? 'On a call' : 'Call'}
+      <PhoneIcon className="h-[1.125rem] w-[1.125rem]" />
+      <span>{busy ? 'On a call' : 'Call'}</span>
     </button>
   );
 }
