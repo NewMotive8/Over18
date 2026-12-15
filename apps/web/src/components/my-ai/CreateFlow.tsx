@@ -424,17 +424,23 @@ export default function CreateFlow({ onSubmit }: CreateFlowProps) {
        * Step 1 — realistic or anime
        * ---------------------------------------------------------------- */}
       {step === 0 && (
-        <div className="flex flex-col gap-4">
+        <>
           {/*
-           * TWO CARDS, not five. The top-level question is "photograph or
-           * drawing", because that is the one a person already has an answer
-           * to before they arrive. Which KIND of drawing is a second question
-           * and only exists for the people who said drawing -- putting all
-           * five side by side asked everyone to rank watercolour against a
-           * photograph, which is not a comparison anybody is making.
+           * TWO CARDS, AND NOTHING ELSE ON THIS STEP. The top-level question
+           * is "photograph or drawing", because that is the one a person
+           * already has an answer to before they arrive. Which KIND of
+           * drawing is a second question, and it now lives on the next step
+           * with the rest of what describes her -- putting all five side by
+           * side asked everyone to rank watercolour against a photograph,
+           * which is not a comparison anybody is making.
            *
-           * Realistic is untouched by all of this: same card, same art, same
-           * single tap to a flow that behaves exactly as it did.
+           * THE TWO CARDS MUST BEHAVE IDENTICALLY. Tap either and the tick
+           * and the rose frame move to it, the heading and the step do not
+           * change, and only Continue advances. The drawn sub-styles used to
+           * open in place directly below, so tapping Anime grew the page
+           * under the user's thumb while tapping Realistic did nothing -- the
+           * only asymmetry on the screen, and it read as the Anime card
+           * having navigated somewhere it had not.
            */}
           <div role="radiogroup" aria-label="Style" data-group="style" className="grid grid-cols-2 gap-3">
             <StyleCard
@@ -454,14 +460,25 @@ export default function CreateFlow({ onSubmit }: CreateFlowProps) {
               onPick={() => set('artStyle', DEFAULT_DRAWN)}
             />
           </div>
+        </>
+      )}
 
+      {/* ---------------------------------------------------------------- *
+       * Step 2 — her background. The choice every later tile depends on.
+       * ---------------------------------------------------------------- */}
+      {step === 1 && (
+        <div className="flex flex-col gap-6">
           {/*
-           * The second question, and only for the people it applies to.
+           * WHICH KIND OF DRAWING, and only for the people it applies to.
            *
-           * Shown in place rather than on a step of its own: it keeps the
-           * flow at five steps, and it keeps the four samples on the same
-           * screen as the card that opened them, so the comparison the user
-           * came here to make is never a thing they have to remember.
+           * It sits here rather than on the step that opened it so that step
+           * one can be two cards that behave the same way -- see the note
+           * there. This is the right home for it on its own merits too: this
+           * step promises that "everything after this is shown her way", and
+           * the medium is the first half of that promise. Above her ethnicity
+           * because it is the broader of the two choices.
+           *
+           * It costs no extra step. Realistic simply never renders it.
            */}
           {isDrawn && (
             <div role="radiogroup" aria-label="Anime style" data-group="drawn">
@@ -482,22 +499,16 @@ export default function CreateFlow({ onSubmit }: CreateFlowProps) {
               </div>
             </div>
           )}
+          <TileRow
+            label="Ethnicity"
+            name="ethnicity"
+            layout="grid"
+            options={MY_AI_ETHNICITIES}
+            value={draft.ethnicity || null}
+            onChange={(id) => set('ethnicity', id as MyAiEthnicity)}
+            tileUrl={(id) => myAiEthnicityTileUrl(id as MyAiEthnicity, artStyle)}
+          />
         </div>
-      )}
-
-      {/* ---------------------------------------------------------------- *
-       * Step 2 — her background. The choice every later tile depends on.
-       * ---------------------------------------------------------------- */}
-      {step === 1 && (
-        <TileRow
-          label="Ethnicity"
-          name="ethnicity"
-          layout="grid"
-          options={MY_AI_ETHNICITIES}
-          value={draft.ethnicity || null}
-          onChange={(id) => set('ethnicity', id as MyAiEthnicity)}
-          tileUrl={(id) => myAiEthnicityTileUrl(id as MyAiEthnicity, artStyle)}
-        />
       )}
 
       {/* ---------------------------------------------------------------- *
