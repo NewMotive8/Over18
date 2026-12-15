@@ -247,9 +247,13 @@ describe('the Call CTA is the invitation on this screen', () => {
     );
   const idle = cta();
 
-  it('is filled in the brand colour, not a hairline outline', () => {
-    expect(idle).toContain('bg-gradient-to-br from-rose-500 to-rose-600');
+  it('is filled in the same green the overlay uses for Call again', () => {
+    expect(idle).toContain('bg-gradient-to-br from-emerald-500 to-emerald-600');
     expect(idle).not.toContain('border border-zinc-700');
+    // ONE VERB, ONE COLOUR. The overlay's `Call again` is emerald, so the
+    // header CTA that starts the same call must not be a different hue.
+    expect(render({ phase: 'ended' })).toContain('bg-emerald-500');
+    expect(idle).not.toContain('rose');
   });
 
   it('carries the phone, so it reads as a call before it is read at all', () => {
