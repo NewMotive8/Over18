@@ -1,6 +1,5 @@
 import {
-  MY_AI_DEFAULT_ART_STYLE,
-  isMyAiArtStyle,
+  normaliseArtStyle,
   type MyAiArtStyle,
   type MyAiAttributes,
 } from '@over18/shared';
@@ -730,12 +729,15 @@ export function toOhPayload(input: {
      * holds its art style in every picture afterwards, so this one value
      * decides what every photograph of her will ever look like.
      *
-     * Defaulted rather than asserted. `artStyle` arrived after the first
-     * companions were made, so a row written before it exists has none, and
-     * the provider's own default is the honest reading of that absence -- it
-     * is what those companions were actually drawn in.
+     * Normalised rather than asserted, and that does two jobs. `artStyle`
+     * arrived after the first companions were made, so a row written before
+     * it has none, and the provider's own default is the honest reading of
+     * that absence -- it is what those companions were actually drawn in.
+     * And a row holding a WITHDRAWN drawn style resolves to anime instead,
+     * because turning a drawn companion photographic would change what every
+     * later picture of her looks like.
      */
-    style: isMyAiArtStyle(a.artStyle) ? a.artStyle : MY_AI_DEFAULT_ART_STYLE,
+    style: normaliseArtStyle(a.artStyle),
     /*
      * `Sexy`, the provider's "suggestive/clothed" — NOT `Sex`, which is their
      * "explicit sexual content" and is why the first companion arrived naked.
@@ -894,10 +896,47 @@ export function framingFor(attributes: MyAiAttributes): string {
   return `${FRAMING}, natural proportions, her head neck and shoulders in scale with her figure`;
 }
 
+/**
+ * THE MEDIUM, SAID OUT LOUD, ON EVERY DRAWN REQUEST.
+ *
+ * OhAPI holds the art style on the character, and their docs say every later
+ * picture follows it. In practice it DRIFTS: roughly one render in fifteen of
+ * the tile library came back a photograph of an anime character, and the
+ * stronger the scene wording the likelier it was. The provider's own prompt
+ * enhancer is reading a list of phrases, and nothing in that list said how
+ * the picture should be drawn, so nothing defended the medium.
+ *
+ * So it is stated here, every time, as the FIRST phrase -- the enhancer
+ * weights the opening of the prompt most heavily.
+ *
+ * "NOT a photograph" is spelled out despite negations being risky with these
+ * models. It was tested both ways on the tile library: without it, anime
+ * characters rendered photoreal; with it, they did not. The named medium
+ * alone was not enough, because "anime" is a subject these models will
+ * happily photograph a cosplayer of.
+ *
+ * REALISTIC GETS NOTHING ADDED. Its prompts must stay byte-for-byte what they
+ * were -- the photographic flow is not being changed, and an empty clause
+ * leaves the composed string identical to before.
+ */
+export function mediumClause(artStyle: unknown): string {
+  return normaliseArtStyle(artStyle) === 'realistic'
+    ? ''
+    : 'authentic Japanese anime illustration, hand-drawn cel animation style, ' +
+      'clean black linework, flat cel shading with hard-edged shadows, ' +
+      'expressive anime eyes, NOT a photograph, NOT photorealistic, NOT 3D';
+}
+
+/** The medium, then the request. Empty for realistic, so nothing changes. */
+function withMedium(artStyle: unknown, rest: string): string {
+  const medium = mediumClause(artStyle);
+  return medium ? `${medium}, ${rest}` : rest;
+}
+
 export function openingPhotoPrompt(input: { name: string; attributes: MyAiAttributes }): string {
   const { name, attributes: a } = input;
   const scene = portraitSceneFor(`${name}|${a.figure}|${a.hairColour}|${a.personality}`);
-  return `${PORTRAIT_OUTFIT}, ${scene}, ${framingFor(a)}`;
+  return withMedium(a.artStyle, `${PORTRAIT_OUTFIT}, ${scene}, ${framingFor(a)}`);
 }
 
 /**
@@ -925,7 +964,10 @@ export function outfitPhotoPrompt(input: {
   if (!look) throw new Error(`my-ai: no outfit mapping for "${input.outfit}"`);
 
   const scene = pickScene(look.scenes, `${input.companionId}|${input.outfit}`);
-  return `${look.outfit}, ${scene}, ${framingFor(input.attributes)}`;
+  return withMedium(
+    input.attributes.artStyle,
+    `${look.outfit}, ${scene}, ${framingFor(input.attributes)}`,
+  );
 }
 
 /** The label-free summary of an outfit request, for the gallery to show. */

@@ -21,6 +21,7 @@ import {
   myAiEthnicityTileUrl,
   type MyAiDraft,
   type MyAiEthnicity,
+  normaliseArtStyle,
 } from '@over18/shared';
 import { API_URL } from './api';
 import { MY_AI_OUTFITS, MY_AI_PHOTO_IDEAS, myAiPhotoProblems } from '@over18/shared';
@@ -711,10 +712,12 @@ describe('choosing what she wears', () => {
  *
  * Source guards, because this repo has no DOM test stack on purpose (see
  * apps/web/vitest.config.ts) and the thing worth protecting here is a
- * STRUCTURE: that the first screen asks photograph-or-drawing, and only then
- * which drawing. Flattening it back to five side-by-side cards asks everyone
- * to rank watercolour against a photograph, which is not a comparison anyone
- * is making.
+ * STRUCTURE: that the first screen asks photograph-or-drawing and nothing
+ * else. It once offered five side-by-side cards, which asked everyone to
+ * rank watercolour against a photograph -- not a comparison anyone is
+ * making -- and later two cards plus a sub-question that opened in place
+ * under only one of them. There is now one drawn style, so there is one
+ * question.
  */
 describe('choosing how she is drawn', () => {
   const flow = readFileSync(
@@ -722,24 +725,22 @@ describe('choosing how she is drawn', () => {
     'utf8',
   );
 
-  it('offers the four drawn kinds only after the drawn card is chosen', () => {
-    expect(flow).toContain('{isDrawn && (');
-    expect(flow).toContain('DRAWN_STYLES.map');
+  it('asks one question: photograph or drawing', () => {
+    expect(flow).not.toContain('DRAWN_STYLES');
+    expect(flow).not.toContain('Which kind?');
   });
 
   it('leaves the realistic path exactly one tap, as it has always been', () => {
     expect(flow).toContain("onPick={() => set('artStyle', 'realistic')}");
   });
 
-  it('opens the drawn card on a real style, never on an empty choice', () => {
-    expect(flow).toContain("const DEFAULT_DRAWN = 'anime' as const;");
-    expect(flow).toContain("onPick={() => set('artStyle', DEFAULT_DRAWN)}");
+  it('picks the one drawn style there is', () => {
+    expect(flow).toContain("const DRAWN = 'anime' as const;");
+    expect(flow).toContain("onPick={() => set('artStyle', DRAWN)}");
   });
 
-  it('knows every drawn style from the shared list, not a second copy here', () => {
-    expect(flow).toContain('MY_AI_ART_STYLES.filter((s) => s.drawn)');
-    // Four drawn, one photographed: the split the screen is built on.
-    expect(MY_AI_ART_STYLES.filter((s) => s.drawn)).toHaveLength(4);
+  it('has one drawn style and one photographed, each with its own tiles', () => {
+    expect(MY_AI_ART_STYLES.filter((s) => s.drawn).map((s) => s.id)).toEqual(['anime']);
     expect(MY_AI_ART_STYLES.filter((s) => !s.drawn).map((s) => s.id)).toEqual(['realistic']);
   });
 
@@ -820,7 +821,7 @@ describe('the colours only a drawing can have', () => {
   });
 
   it('accepts red eyes on a drawing and refuses them on a photograph', () => {
-    expect(myAiDraftProblems({ ...COMPLETE, artStyle: 'webtoon', eyeColour: 'red' })).toEqual([]);
+    expect(myAiDraftProblems({ ...COMPLETE, artStyle: 'anime', eyeColour: 'red' })).toEqual([]);
     expect(myAiDraftProblems({ ...COMPLETE, artStyle: 'realistic', eyeColour: 'red' })).toEqual([
       'eyeColour',
     ]);
@@ -828,11 +829,23 @@ describe('the colours only a drawing can have', () => {
 });
 
 describe('where a drawn tile is looked for', () => {
-  it('sends all four drawn styles to the one shared library', () => {
+  it('gives every style its own library -- no style borrows another', () => {
     expect(tileSetFor('realistic')).toBe('realistic');
-    for (const style of MY_AI_ART_STYLES.filter((s) => s.drawn)) {
-      expect(tileSetFor(style.id)).toBe('anime');
+    expect(tileSetFor('anime')).toBe('anime');
+    // The reason the other drawn styles went: each would need 42 tiles of
+    // its own, and without them it shows anime art to someone who did not
+    // ask for anime.
+    expect(MY_AI_ART_STYLES.map((s) => s.id)).toEqual(['realistic', 'anime']);
+  });
+
+  it('resolves a withdrawn drawn style to anime, never to a photograph', () => {
+    for (const gone of ['webtoon', 'watercolour', 'artificial']) {
+      expect(normaliseArtStyle(gone)).toBe('anime');
     }
+    expect(normaliseArtStyle('realistic')).toBe('realistic');
+    expect(normaliseArtStyle('anime')).toBe('anime');
+    expect(normaliseArtStyle(undefined)).toBe('realistic');
+    expect(normaliseArtStyle('nonsense')).toBe('realistic');
   });
 
   it('drops the ethnicity from a drawn path and keeps it on a photographic one', () => {
@@ -845,7 +858,7 @@ describe('where a drawn tile is looked for', () => {
   });
 
   it('gives every ethnicity the same drawn tile, which is the whole saving', () => {
-    const urls = MY_AI_ETHNICITIES.map((e) => myAiTileUrl('breasts', 'large', e.id, 'watercolour'));
+    const urls = MY_AI_ETHNICITIES.map((e) => myAiTileUrl('breasts', 'large', e.id, 'anime'));
     expect(new Set(urls).size).toBe(1);
   });
 

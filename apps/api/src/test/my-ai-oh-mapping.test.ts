@@ -23,6 +23,7 @@ import {
   outfitPhotoPrompt,
   dateOfBirthForAge,
   openingPhotoPrompt,
+  mediumClause,
   portraitSceneFor,
   toOhPayload,
 } from '../services/my-ai/oh-mapping.js';
@@ -572,5 +573,52 @@ describe('the colours only a drawing can have', () => {
   it('leaves the photographic colours untouched', () => {
     expect(drawn({ hairColour: 'blonde' }).hairColour).toBe('Blonde');
     expect(drawn({ eyeColour: 'brown' }).eyeColour).toBe('Brown');
+  });
+});
+
+/*
+ * ── THE MEDIUM HAS TO BE IN THE PROMPT ──────────────────────────────────────
+ *
+ * OhAPI holds the art style on the character and claims every later picture
+ * follows it. It drifts: about one render in fifteen of the drawn tile
+ * library came back a photograph. Saying it in the prompt as well is the
+ * only thing that reliably held the medium -- and saying it must not change
+ * one character of what the photographic flow sends.
+ */
+describe('the medium, said on every drawn request', () => {
+  const anime: MyAiAttributes = { ...BASE, artStyle: 'anime' };
+
+  it('adds nothing at all to a photograph', () => {
+    expect(mediumClause('realistic')).toBe('');
+    expect(openingPhotoPrompt({ name: 'Maya', attributes: BASE })).not.toMatch(/anime|photograph/i);
+  });
+
+  it('names the medium, and denies the one it keeps drifting to', () => {
+    const clause = mediumClause('anime');
+    expect(clause).toContain('Japanese anime');
+    expect(clause).toContain('NOT a photograph');
+  });
+
+  it('puts the medium first, where the prompt enhancer weighs it most', () => {
+    const prompt = openingPhotoPrompt({ name: 'Maya', attributes: anime });
+    expect(prompt.startsWith(mediumClause('anime'))).toBe(true);
+  });
+
+  it('says it for an outfit the user asked for, not just the opening photo', () => {
+    const prompt = outfitPhotoPrompt({ outfit: 'bikini', companionId: 'c-1', attributes: anime });
+    expect(prompt.startsWith(mediumClause('anime'))).toBe(true);
+  });
+
+  it('keeps the request itself unchanged -- the clause is a prefix, not a rewrite', () => {
+    const plain = openingPhotoPrompt({ name: 'Maya', attributes: BASE });
+    const drawnPrompt = openingPhotoPrompt({ name: 'Maya', attributes: anime });
+    expect(drawnPrompt).toBe(`${mediumClause('anime')}, ${plain}`);
+  });
+
+  it('treats a withdrawn drawn style as drawn, not as a photograph', () => {
+    // A companion saved as watercolour must keep getting drawings.
+    expect(mediumClause('watercolour')).toBe(mediumClause('anime'));
+    expect(mediumClause('webtoon')).not.toBe('');
+    expect(mediumClause(undefined)).toBe('');
   });
 });

@@ -4,11 +4,9 @@ import {
   MY_AI_BREASTS,
   MY_AI_BUTTS,
   MY_AI_DEFAULT_AGE,
-  MY_AI_ART_STYLES,
   MY_AI_CONVERSATION_STYLES,
   MY_AI_RELATIONSHIP_STATUSES,
-  isMyAiArtStyle,
-  MY_AI_DEFAULT_ART_STYLE,
+  normaliseArtStyle,
   MY_AI_ETHNICITIES,
   MY_AI_FIGURES,
   MY_AI_HAIR_STYLES,
@@ -94,9 +92,6 @@ import { MyAiSignInRequired, myAiDraftStash } from '../../lib/myAiDraft';
 const STYLE_ART: Record<string, string> = {
   realistic: '/create/style-realistic.jpg',
   anime: '/create/style-anime.jpg',
-  webtoon: '/create/style-webtoon.jpg',
-  watercolour: '/create/style-watercolour.jpg',
-  artificial: '/create/style-artificial.jpg',
 };
 
 /** Pre-filled so the confirm screen is never an empty form. */
@@ -110,15 +105,15 @@ const SUGGESTED_NAMES = [
  * status, mapped back to the empty string the moment it is chosen, so nothing
  * downstream ever sees it. The draft stores absence as '' exactly as before.
  */
-/** Every style that is drawn rather than photographed. */
-const DRAWN_STYLES = MY_AI_ART_STYLES.filter((s) => s.drawn);
-
-/** What the Anime card opens on, and what it means by default. */
-const DEFAULT_DRAWN = 'anime' as const;
-
-const DRAWN_LABEL: Record<string, string> = Object.fromEntries(
-  MY_AI_ART_STYLES.map((s) => [s.id, s.label + ' - ' + s.blurb]),
-);
+/**
+ * The one drawn style.
+ *
+ * Webtoon, Watercolour and Hyper-real were withdrawn: indistinguishable at
+ * the size a card renders, and none of them had tiles of their own. See
+ * `normaliseArtStyle` in the shared package for what happens to a companion
+ * saved under one of them.
+ */
+const DRAWN = 'anime' as const;
 
 /**
  * One pickable style, at either level of the question.
@@ -283,9 +278,7 @@ export default function CreateFlow({ onSubmit }: CreateFlowProps) {
      * is invalid -- but the restored value never passed through them, and an
      * unknown style is a 400 from the provider at the very end of the flow.
      */
-    artStyle: isMyAiArtStyle(restored?.draft?.artStyle)
-      ? restored.draft.artStyle
-      : MY_AI_DEFAULT_ART_STYLE,
+    artStyle: normaliseArtStyle(restored?.draft?.artStyle),
   }));
 
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) =>
@@ -310,7 +303,7 @@ export default function CreateFlow({ onSubmit }: CreateFlowProps) {
    * the wrong ethnicity is worse than no tile.
    */
   const { artStyle } = draft;
-  const isDrawn = DRAWN_STYLES.some((s) => s.id === artStyle);
+  const isDrawn = artStyle === DRAWN;
 
   const tile = (field: MyAiPhotoField) => (optionId: string) =>
     ethnicity ? myAiTileUrl(field, optionId, ethnicity, artStyle) : null;
@@ -454,10 +447,10 @@ export default function CreateFlow({ onSubmit }: CreateFlowProps) {
             <StyleCard
               id="anime"
               label="Anime"
-              blurb={isDrawn ? DRAWN_LABEL[draft.artStyle] : 'Drawn, not photographed'}
-              art={STYLE_ART[isDrawn ? draft.artStyle : 'anime']}
+              blurb="Hand-drawn Japanese anime"
+              art={STYLE_ART.anime}
               chosen={isDrawn}
-              onPick={() => set('artStyle', DEFAULT_DRAWN)}
+              onPick={() => set('artStyle', DRAWN)}
             />
           </div>
         </>
@@ -467,48 +460,15 @@ export default function CreateFlow({ onSubmit }: CreateFlowProps) {
        * Step 2 — her background. The choice every later tile depends on.
        * ---------------------------------------------------------------- */}
       {step === 1 && (
-        <div className="flex flex-col gap-6">
-          {/*
-           * WHICH KIND OF DRAWING, and only for the people it applies to.
-           *
-           * It sits here rather than on the step that opened it so that step
-           * one can be two cards that behave the same way -- see the note
-           * there. This is the right home for it on its own merits too: this
-           * step promises that "everything after this is shown her way", and
-           * the medium is the first half of that promise. Above her ethnicity
-           * because it is the broader of the two choices.
-           *
-           * It costs no extra step. Realistic simply never renders it.
-           */}
-          {isDrawn && (
-            <div role="radiogroup" aria-label="Anime style" data-group="drawn">
-              <p className="mb-2 text-sm text-zinc-400">Which kind?</p>
-              <div className="grid grid-cols-4 gap-2">
-                {DRAWN_STYLES.map((option) => (
-                  <StyleCard
-                    key={option.id}
-                    id={option.id}
-                    label={option.label}
-                    blurb={option.blurb}
-                    art={STYLE_ART[option.id]}
-                    chosen={draft.artStyle === option.id}
-                    onPick={() => set('artStyle', option.id)}
-                    small
-                  />
-                ))}
-              </div>
-            </div>
-          )}
-          <TileRow
-            label="Ethnicity"
-            name="ethnicity"
-            layout="grid"
-            options={MY_AI_ETHNICITIES}
-            value={draft.ethnicity || null}
-            onChange={(id) => set('ethnicity', id as MyAiEthnicity)}
-            tileUrl={(id) => myAiEthnicityTileUrl(id as MyAiEthnicity, artStyle)}
-          />
-        </div>
+        <TileRow
+          label="Ethnicity"
+          name="ethnicity"
+          layout="grid"
+          options={MY_AI_ETHNICITIES}
+          value={draft.ethnicity || null}
+          onChange={(id) => set('ethnicity', id as MyAiEthnicity)}
+          tileUrl={(id) => myAiEthnicityTileUrl(id as MyAiEthnicity, artStyle)}
+        />
       )}
 
       {/* ---------------------------------------------------------------- *

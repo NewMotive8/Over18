@@ -77,25 +77,7 @@ export const MY_AI_ART_STYLES = [
   {
     id: 'anime',
     label: 'Anime',
-    blurb: 'TV anime, flat cel shading',
-    drawn: true,
-  },
-  {
-    id: 'webtoon',
-    label: 'Webtoon',
-    blurb: 'Korean webtoon, smooth gradient shading',
-    drawn: true,
-  },
-  {
-    id: 'watercolour',
-    label: 'Watercolour',
-    blurb: 'Soft watercolour illustration',
-    drawn: true,
-  },
-  {
-    id: 'artificial',
-    label: 'Hyper-real',
-    blurb: 'Glossy, vivid, larger than life',
+    blurb: 'Hand-drawn Japanese anime',
     drawn: true,
   },
 ] as const;
@@ -107,6 +89,37 @@ export const MY_AI_DEFAULT_ART_STYLE: MyAiArtStyle = 'realistic';
 
 export function isMyAiArtStyle(value: unknown): value is MyAiArtStyle {
   return MY_AI_ART_STYLES.some((s) => s.id === value);
+}
+
+/**
+ * Drawn styles this app used to offer, kept ONLY so stored companions survive.
+ *
+ * Webtoon, Watercolour and Hyper-real were withdrawn: at the 80x106 a card
+ * renders they were indistinguishable from each other, and all three borrowed
+ * the anime tile library for every screen after the style was picked, so the
+ * app showed anime art to someone who had asked for watercolour. Giving each
+ * its own library is 42 tiles apiece. One drawn style, properly supported,
+ * beats four that are only nominally different.
+ *
+ * `artStyle` lives in the `attributes` JSON of a companion's row, so a value
+ * written before the withdrawal can still be read back.
+ */
+const LEGACY_DRAWN_ART_STYLES = ['webtoon', 'watercolour', 'artificial'] as const;
+
+/**
+ * A stored or restored `artStyle`, as one of the styles that exist now.
+ *
+ * A withdrawn drawn style becomes `anime` -- NOT the default. Falling through
+ * to `realistic` would quietly turn a companion who was drawn into a
+ * photographic one, and every later photograph the provider rendered for her
+ * would change medium. Anime is the nearest surviving truth about her.
+ */
+export function normaliseArtStyle(value: unknown): MyAiArtStyle {
+  if (isMyAiArtStyle(value)) return value;
+  if (typeof value === 'string' && (LEGACY_DRAWN_ART_STYLES as readonly string[]).includes(value)) {
+    return 'anime';
+  }
+  return MY_AI_DEFAULT_ART_STYLE;
 }
 
 export const MY_AI_ETHNICITIES = [
@@ -781,8 +794,7 @@ export function myAiTileUrl(
    * consistent hand, and the woman wearing it already appeared on the
    * ethnicity card two steps earlier.
    *
-   * 42 pictures instead of about 160, and one library serving anime, webtoon,
-   * watercolour and hyper-real alike.
+   * 42 pictures instead of about 160.
    */
   if (set !== 'realistic') return `/create/${set}/${stem}`;
   return `/create/${set}/${ethnicity}/${stem}`;
@@ -791,19 +803,17 @@ export function myAiTileUrl(
 /**
  * WHICH TILE SET A STYLE SHOWS, which is not always its own.
  *
- * Two sets exist. The photographs, kept per ethnicity: 31 tiles each, 155 in
- * all. And the drawn library, kept once: 42 tiles serving anime, webtoon,
- * watercolour and hyper-real together.
+ * Two sets exist, one per style. The photographs, kept per ethnicity: 31
+ * tiles each, 155 in all. And the anime library, kept flat: 42 tiles, because
+ * a drawing of a bob is the same drawing whoever is wearing it.
  *
- * The four drawn styles sharing one library IS a mismatch -- someone choosing
- * watercolour picks her hair from an anime drawing -- but it is a far smaller
- * one than it used to be, when they borrowed PHOTOGRAPHS. A drawing standing
- * in for a drawing is the same medium; a photograph standing in for a drawing
- * was not. The tile's job is to show WHICH hair, and the style itself was
- * already chosen, with examples of all four, on the screen before.
+ * This used to be a mismatch -- four drawn styles shared the anime set, so
+ * picking watercolour showed you anime hair. The three that borrowed it were
+ * withdrawn rather than given libraries of their own; see
+ * `LEGACY_DRAWN_ART_STYLES`. Every style now shows its own art.
  *
- * To give a style its own library, drop 42 tiles under `/create/<id>/` and
- * name it here. Nothing else changes.
+ * To add a style, drop 42 tiles under `/create/<id>/` and name it here.
+ * Nothing else changes -- but do not add one WITHOUT its tiles.
  */
 export function tileSetFor(artStyle: MyAiArtStyle): string {
   return artStyle === 'realistic' ? 'realistic' : 'anime';

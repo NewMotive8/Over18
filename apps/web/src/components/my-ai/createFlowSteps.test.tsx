@@ -54,24 +54,34 @@ describe('step 1 asks one question, and both answers behave the same', () => {
   });
 });
 
-describe('which kind of drawing is asked on Her background', () => {
-  const step1 = stepBlock(1);
-
-  it('lives on the ethnicity step', () => {
-    expect(step1).toContain('data-group="drawn"');
-    expect(step1).toContain('Which kind?');
+describe('there is no second style question anywhere', () => {
+  it('was removed, not merely moved off step one', () => {
+    // Webtoon, Watercolour and Hyper-real were withdrawn: indistinguishable
+    // at the 80x106 a card renders, and all three borrowed anime's tiles, so
+    // picking Watercolour showed anime art on every screen afterwards.
+    expect(source).not.toContain('data-group="drawn"');
+    expect(source).not.toContain('Which kind?');
+    expect(source).not.toContain('DRAWN_STYLES');
   });
 
-  it('is shown only to people who chose a drawn style', () => {
-    expect(step1).toContain('{isDrawn && (');
-  });
-
-  it('comes before her ethnicity, as the broader choice', () => {
-    expect(step1.indexOf('data-group="drawn"')).toBeLessThan(step1.indexOf('label="Ethnicity"'));
+  it('offers art for exactly the two styles that remain', () => {
+    const art = source.slice(source.indexOf('const STYLE_ART'));
+    const block = art.slice(0, art.indexOf('};'));
+    expect(block).toContain('/create/style-realistic.jpg');
+    expect(block).toContain('/create/style-anime.jpg');
+    for (const gone of ['webtoon', 'watercolour', 'artificial']) {
+      expect(block).not.toContain(gone);
+    }
   });
 
   it('still asks for her ethnicity in the chosen style', () => {
-    expect(step1).toContain('myAiEthnicityTileUrl(id as MyAiEthnicity, artStyle)');
+    expect(stepBlock(1)).toContain('myAiEthnicityTileUrl(id as MyAiEthnicity, artStyle)');
+  });
+
+  it('resolves a restored draft through normaliseArtStyle, not a bare guard', () => {
+    // A draft stashed before the withdrawal can still say 'watercolour'; the
+    // old `isMyAiArtStyle ? : DEFAULT` would have turned her photographic.
+    expect(source).toContain('artStyle: normaliseArtStyle(restored?.draft?.artStyle)');
   });
 });
 

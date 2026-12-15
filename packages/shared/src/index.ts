@@ -622,6 +622,7 @@ export {
   MY_AI_ART_STYLES,
   MY_AI_DEFAULT_ART_STYLE,
   isMyAiArtStyle,
+  normaliseArtStyle,
   tileSetFor,
   MY_AI_CONVERSATION_STYLES,
   MY_AI_RELATIONSHIP_STATUSES,
