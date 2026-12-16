@@ -786,34 +786,40 @@ export function myAiTileUrl(
   const stem = `${TILE_STEM[field]}-${optionId}.jpg`;
 
   /*
-   * THE DRAWN LIBRARY HAS NO ETHNICITY SEGMENT, and that is the saving.
+   * EYE TILES ARE THE ONLY THING SHARED ACROSS ETHNICITIES, and only in the
+   * drawn set.
    *
-   * A photograph cannot be shared across ethnicities -- a bob on one woman is
-   * simply not a picture of a bob on another, and reusing it looks like what
-   * it is. An illustration can: the drawn cards show WHICH bob, in a single
-   * consistent hand, and the woman wearing it already appeared on the
-   * ethnicity card two steps earlier.
+   * The drawn library used to be flat, on the argument that a drawing of a
+   * bob is the same drawing whoever wears it. That held while the tiles were
+   * head-and-shoulders in a black top. It stopped holding once every tile
+   * became a woman in a bikini: skin is then the largest thing on the card,
+   * so choosing Black and being shown three screens of a white woman is the
+   * most visible fact on the screen, not a subtle mismatch.
    *
-   * 42 pictures instead of about 160.
+   * An eye tile survives the change because it is a tight crop of one eye --
+   * skin is a sliver at the edge -- so eight pictures serve everyone.
    */
-  if (set !== 'realistic') return `/create/${set}/${stem}`;
-  return `/create/${set}/${ethnicity}/${stem}`;
+  const sharedAcrossEthnicities = set !== 'realistic' && field === 'eyeColour';
+  return sharedAcrossEthnicities
+    ? `/create/${set}/${stem}`
+    : `/create/${set}/${ethnicity}/${stem}`;
 }
 
 /**
  * WHICH TILE SET A STYLE SHOWS, which is not always its own.
  *
- * Two sets exist, one per style. The photographs, kept per ethnicity: 31
- * tiles each, 155 in all. And the anime library, kept flat: 42 tiles, because
- * a drawing of a bob is the same drawing whoever is wearing it.
+ * Two sets exist, one per style. Both are kept per ethnicity: the
+ * photographs at 31 tiles each, and the anime library at 29 tiles each plus
+ * eight eye tiles shared across all five (see `myAiTileUrl`).
  *
  * This used to be a mismatch -- four drawn styles shared the anime set, so
  * picking watercolour showed you anime hair. The three that borrowed it were
  * withdrawn rather than given libraries of their own; see
  * `LEGACY_DRAWN_ART_STYLES`. Every style now shows its own art.
  *
- * To add a style, drop 42 tiles under `/create/<id>/` and name it here.
- * Nothing else changes -- but do not add one WITHOUT its tiles.
+ * To add a style, drop 29 tiles under `/create/<id>/<ethnicity>/` for each
+ * of the five ethnicities, eight `eyes-*.jpg` at `/create/<id>/`, and name it
+ * here. Nothing else changes -- but do not add one WITHOUT its tiles.
  */
 export function tileSetFor(artStyle: MyAiArtStyle): string {
   return artStyle === 'realistic' ? 'realistic' : 'anime';

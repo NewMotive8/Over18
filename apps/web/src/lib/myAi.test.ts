@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import {
   MY_AI_ART_STYLES,
@@ -848,18 +848,55 @@ describe('where a drawn tile is looked for', () => {
     expect(normaliseArtStyle('nonsense')).toBe('realistic');
   });
 
-  it('drops the ethnicity from a drawn path and keeps it on a photographic one', () => {
+  it('keeps the ethnicity on a drawn path as well as a photographic one', () => {
     expect(myAiTileUrl('hairColour', 'green', 'asian', 'anime')).toBe(
-      '/create/anime/hairColour-green.jpg',
+      '/create/anime/asian/hairColour-green.jpg',
     );
     expect(myAiTileUrl('hairColour', 'blonde', 'asian', 'realistic')).toBe(
       '/create/realistic/asian/hairColour-blonde.jpg',
     );
   });
 
-  it('gives every ethnicity the same drawn tile, which is the whole saving', () => {
-    const urls = MY_AI_ETHNICITIES.map((e) => myAiTileUrl('breasts', 'large', e.id, 'anime'));
+  it('gives every ethnicity its own drawn tile for anything showing a body', () => {
+    for (const field of MY_AI_PHOTO_FIELDS) {
+      if (field === 'eyeColour') continue;
+      const urls = MY_AI_ETHNICITIES.map((e) => myAiTileUrl(field, MY_AI_CHOICES[field][0].id, e.id, 'anime'));
+      expect(new Set(urls).size).toBe(MY_AI_ETHNICITIES.length);
+    }
+  });
+
+  it('shares the drawn eye tiles, because a crop of one eye barely shows skin', () => {
+    const urls = MY_AI_ETHNICITIES.map((e) => myAiTileUrl('eyeColour', 'blue', e.id, 'anime'));
     expect(new Set(urls).size).toBe(1);
+    expect(urls[0]).toBe('/create/anime/eyes-blue.jpg');
+    // The photographic eye tiles are NOT shared -- only the drawn ones.
+    const photo = MY_AI_ETHNICITIES.map((e) => myAiTileUrl('eyeColour', 'blue', e.id, 'realistic'));
+    expect(new Set(photo).size).toBe(MY_AI_ETHNICITIES.length);
+  });
+
+  /*
+   * The resolver is only half the promise. A path it returns that has no file
+   * behind it is a broken tile in the wizard, and nothing else in the suite
+   * would notice -- a missing picture is not a type error and not a failed
+   * render, it is a 404 the operator finds by eye. So walk every path the
+   * resolver can produce, for every style, ethnicity and option, and open it.
+   */
+  it('has a real file behind every tile path the resolver can produce', () => {
+    const missing: string[] = [];
+    for (const style of MY_AI_ART_STYLES) {
+      for (const ethnicity of MY_AI_ETHNICITIES) {
+        for (const field of MY_AI_PHOTO_FIELDS) {
+          for (const option of MY_AI_CHOICES[field]) {
+            const url = myAiTileUrl(field, option.id, ethnicity.id, style.id);
+            const file = new URL(`../../public${url}`, import.meta.url);
+            if (!existsSync(file)) missing.push(url);
+          }
+        }
+        const eth = myAiEthnicityTileUrl(ethnicity.id, style.id);
+        if (!existsSync(new URL(`../../public${eth}`, import.meta.url))) missing.push(eth);
+      }
+    }
+    expect([...new Set(missing)]).toEqual([]);
   });
 
   it('warms the tiles for the style being drawn, not for the photographs', () => {
